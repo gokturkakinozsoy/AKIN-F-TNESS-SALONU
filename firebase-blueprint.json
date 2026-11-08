@@ -1,0 +1,362 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Kullanıcının spor hedefi, deneyim seviyesi ve fiziksel profil bilgileri.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth kullanıcı kimliği (uid).",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Kullanıcının adı ve soyadı.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "rol": {
+          "type": "string",
+          "description": "Kullanıcının sistemdeki yetki rolü (varsayılan: kullanici). Uygulamadan değiştirilemez.",
+          "enum": ["kullanici", "yonetici"]
+        },
+        "goal": {
+          "type": "string",
+          "description": "Seçilen öncelikli spor hedefi.",
+          "enum": ["baslangic", "kilo-verme", "kas-gelistirme", "form-koruma"]
+        },
+        "level": {
+          "type": "string",
+          "description": "Kullanıcının deneyim seviyesi.",
+          "enum": ["Başlangıç", "Orta", "İleri"]
+        },
+        "heightCm": {
+          "type": "number",
+          "description": "Kullanıcının boyu (cm)."
+        },
+        "weightKg": {
+          "type": "number",
+          "description": "Kullanıcının kilosu (kg)."
+        },
+        "weeklyDays": {
+          "type": "number",
+          "description": "Haftalık hedef antrenman günü sayısı."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Son güncellenme zamanı."
+        }
+      },
+      "required": ["userId", "displayName", "rol", "goal", "level", "heightCm", "weightKg", "weeklyDays", "updatedAt"]
+    },
+    "FavoriteEquipment": {
+      "title": "FavoriteEquipment",
+      "description": "Kullanıcının favorilerine eklediği spor aleti ve antrenman istasyonu.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Sahip olan kullanıcının UID değeri.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "equipmentId": {
+          "type": "string",
+          "description": "Ekipmanın benzersiz kimliği.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Ekipmanın adı.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "zone": {
+          "type": "string",
+          "description": "Salon içindeki antrenman bölgesi.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "targetMuscle": {
+          "type": "string",
+          "description": "Hedeflenen kas grubu.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "sets": {
+          "type": "string",
+          "description": "Önerilen set ve tekrar bilgisi.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "duration": {
+          "type": "string",
+          "description": "Ortalama çalışma süresi.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Favoriye eklenme zamanı."
+        }
+      },
+      "required": ["userId", "equipmentId", "name", "zone", "targetMuscle", "sets", "duration", "createdAt"]
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "Kullanıcının oluşturduğu salon tanıtım ve ön kayıt randevu talebi.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Randevuyu oluşturan kullanıcının UID değeri.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Başvuru sahibinin adı ve soyadı.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "description": "İletişim telefon numarası.",
+          "minLength": 5,
+          "maxLength": 30
+        },
+        "email": {
+          "type": "string",
+          "description": "İsteğe bağlı iletişim e-posta adresi.",
+          "maxLength": 120
+        },
+        "goal": {
+          "type": "string",
+          "description": "Seçilen öncelikli spor hedefi.",
+          "enum": ["baslangic", "kilo-verme", "kas-gelistirme", "form-koruma"]
+        },
+        "level": {
+          "type": "string",
+          "description": "Mevcut deneyim seviyesi.",
+          "enum": ["Başlangıç", "Orta", "İleri"]
+        },
+        "preferredTime": {
+          "type": "string",
+          "description": "Tercih edilen ziyaret saati aralığı.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "status": {
+          "type": "string",
+          "description": "Randevu ve içerik onay durumu.",
+          "enum": ["taslak", "onay bekliyor", "yayında", "reddedildi"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Oluşturulma zamanı."
+        }
+      },
+      "required": ["userId", "fullName", "phone", "email", "goal", "level", "preferredTime", "status", "createdAt"]
+    },
+    "WorkoutPlan": {
+      "title": "WorkoutPlan",
+      "description": "Kullanıcının oluşturduğu kişisel antrenman rotası ve programı (taslak, onay bekliyor, yayında, reddedildi durumlu).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Antrenman programını oluşturan üyenin UID değeri.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Programı hazırlayan üyenin adı.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "title": {
+          "type": "string",
+          "description": "Antrenman rotasının başlığı.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "goal": {
+          "type": "string",
+          "description": "Programın odaklandığı spor hedefi.",
+          "enum": ["baslangic", "kilo-verme", "kas-gelistirme", "form-koruma"]
+        },
+        "level": {
+          "type": "string",
+          "description": "Programın zorluk seviyesi.",
+          "enum": ["Başlangıç", "Orta", "İleri"]
+        },
+        "equipmentSummary": {
+          "type": "string",
+          "description": "Programda kullanılan aletler ve set/tekrar özeti.",
+          "minLength": 2,
+          "maxLength": 400
+        },
+        "notes": {
+          "type": "string",
+          "description": "Antrenman notları veya eğitmen geri bildirimi.",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "description": "Kullanıcı içeriğinin yayın ve onay durumu.",
+          "enum": ["taslak", "onay bekliyor", "yayında", "reddedildi"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "İlk oluşturulma zamanı."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Son güncellenme zamanı."
+        }
+      },
+      "required": ["userId", "authorName", "title", "goal", "level", "equipmentSummary", "notes", "status", "createdAt", "updatedAt"]
+    },
+    "SharedRoutine": {
+      "title": "SharedRoutine",
+      "description": "Antrenman Paylaş sayfasından üyelerin paylaştığı detaylı antrenman programı.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Programı ekleyen kullanıcının kimliği (uid).",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Programı ekleyen kullanıcının görünen adı.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "title": {
+          "type": "string",
+          "description": "Antrenman adı (zorunlu).",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "durationMin": {
+          "type": "number",
+          "description": "Antrenman süresi (1–600 dk)."
+        },
+        "targetDays": {
+          "type": "number",
+          "description": "Haftalık gün / set sayısı."
+        },
+        "category": {
+          "type": "string",
+          "description": "Antrenman kategorisi.",
+          "enum": ["Isınma", "Kardiyo", "Kuvvet", "Esneklik"]
+        },
+        "equipments": {
+          "type": "array",
+          "description": "Kullanılan spor aletleri / ekipman etiketleri (en az 2)."
+        },
+        "steps": {
+          "type": "array",
+          "description": "Uygulama adımları listesi (en az 2)."
+        },
+        "status": {
+          "type": "string",
+          "description": "İçerik durumu (taslak, onay bekliyor, yayında, reddedildi).",
+          "enum": ["taslak", "onay bekliyor", "yayında", "reddedildi"]
+        },
+        "rejectionReason": {
+          "type": "string",
+          "description": "Program reddedildiyse antrenör tarafından belirtilen ret gerekçesi.",
+          "maxLength": 400
+        },
+        "likesCount": {
+          "type": "number",
+          "description": "Antrenman programının aldığı toplam beğeni sayısı."
+        },
+        "reviewedBy": {
+          "type": "string",
+          "description": "Onay veya ret kararını veren yöneticinin adı.",
+          "maxLength": 100
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Yöneticinin karar verdiği tarih ve saat."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Oluşturulma zamanı."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Son güncellenme zamanı."
+        }
+      },
+      "required": ["userId", "authorName", "title", "durationMin", "targetDays", "category", "equipments", "steps", "status", "createdAt", "updatedAt"]
+    },
+    "RoutineLike": {
+      "title": "RoutineLike",
+      "description": "Kullanıcının beğendiği antrenman programı kaydı (kullanıcı başına tek beğeni).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Beğenen kullanıcının UID değeri.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "routineId": {
+          "type": "string",
+          "description": "Beğenilen antrenman programının kimliği.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Beğenilme zamanı."
+        }
+      },
+      "required": ["userId", "routineId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Kullanıcının kişisel spor profili, seçtiği hedef ve seviye bilgileri."
+    },
+    "/users/{userId}/favorites/{equipmentId}": {
+      "schema": { "$ref": "#/entities/FavoriteEquipment" },
+      "description": "Kullanıcının favorilerine kaydettiği spor ekipmanları."
+    },
+    "/users/{userId}/likedRoutines/{routineId}": {
+      "schema": { "$ref": "#/entities/RoutineLike" },
+      "description": "Kullanıcının beğendiği antrenman programları."
+    },
+    "/users/{userId}/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/Appointment" },
+      "description": "Kullanıcının salon turu ve ön kayıt randevu kayıtları."
+    },
+    "/workoutPlans/{planId}": {
+      "schema": { "$ref": "#/entities/WorkoutPlan" },
+      "description": "Üyelerin oluşturduğu kişisel antrenman rotaları."
+    },
+    "/sharedRoutines/{routineId}": {
+      "schema": { "$ref": "#/entities/SharedRoutine" },
+      "description": "Antrenman Paylaş ekranından üyelerin paylaştığı detaylı antrenman programları."
+    }
+  }
+}

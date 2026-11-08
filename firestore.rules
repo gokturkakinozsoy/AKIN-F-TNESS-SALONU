@@ -1,0 +1,307 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Varsayılan Güvenlik Kuralı: Açıkça izin verilmeyen tüm okuma ve yazma işlemlerini reddet.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Yardımcı Fonksiyon: Kullanıcının oturum açıp açmadığını kontrol eder.
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Yardımcı Fonksiyon: İşlemi yapan kullanıcının ilgili verinin sahibi olup olmadığını kontrol eder.
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Yardımcı Fonksiyon: Kullanıcının "yonetici" rolüne sahip olup olmadığını kontrol eder.
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email == "akinozsoy33@gmail.com" && request.auth.token.email_verified == true) ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.rol == 'yonetici')
+      );
+    }
+
+    // Yardımcı Fonksiyon: Belge kimliğinin (ID) geçerli formatta ve uzunlukta olduğunu doğrular.
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Yardımcı Fonksiyon: Gelen yeni veriyi döndürür.
+    function incoming() {
+      return request.resource.data;
+    }
+
+    // Yardımcı Fonksiyon: Veritabanındaki mevcut veriyi döndürür.
+    function existing() {
+      return resource.data;
+    }
+
+    // Yardımcı Fonksiyon: Antrenman durumunun geçerli değerlerden biri olduğunu doğrular.
+    function isValidContentStatus(status) {
+      return status is string && status in ['taslak', 'onay bekliyor', 'yayında', 'yayinda', 'reddedildi'];
+    }
+
+    // Yardımcı Fonksiyon: Durumun yalnızca normal kullanıcı tarafından atanabilecek ("taslak" veya "onay bekliyor") bir değer olduğunu kontrol eder.
+    function isOwnerAllowedStatus(status) {
+      return status is string && status in ['taslak', 'onay bekliyor'];
+    }
+
+    // Yardımcı Fonksiyon: Durumun yalnızca yönetici tarafından atanabilecek ("yayında" veya "reddedildi") bir değer olduğunu kontrol eder.
+    function isAdminDecisionStatus(status) {
+      return status is string && status in ['yayında', 'yayinda', 'reddedildi'];
+    }
+
+    // Şema Doğrulama: Kullanıcı Profili (users koleksiyonu)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['userId', 'displayName', 'rol', 'goal', 'level', 'heightCm', 'weightKg', 'weeklyDays', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'displayName', 'rol', 'goal', 'level', 'heightCm', 'weightKg', 'weeklyDays', 'updatedAt'])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.rol is string && data.rol in ['kullanici', 'yonetici']
+        && data.goal is string && data.goal in ['baslangic', 'kilo-verme', 'kas-gelistirme', 'form-koruma']
+        && data.level is string && data.level in ['Başlangıç', 'Orta', 'İleri']
+        && data.heightCm is number && data.heightCm >= 0 && data.heightCm <= 300
+        && data.weightKg is number && data.weightKg >= 0 && data.weightKg <= 400
+        && data.weeklyDays is number && data.weeklyDays >= 1 && data.weeklyDays <= 7
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Favori Ekipmanlar (favorites alt koleksiyonu)
+    function isValidFavoriteEquipment(data, userId, equipmentId) {
+      return data.keys().hasAll(['userId', 'equipmentId', 'name', 'zone', 'targetMuscle', 'sets', 'duration', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'equipmentId', 'name', 'zone', 'targetMuscle', 'sets', 'duration', 'createdAt'])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && data.equipmentId is string && data.equipmentId == equipmentId && data.equipmentId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.zone is string && data.zone.size() >= 1 && data.zone.size() <= 100
+        && data.targetMuscle is string && data.targetMuscle.size() >= 1 && data.targetMuscle.size() <= 120
+        && data.sets is string && data.sets.size() >= 1 && data.sets.size() <= 80
+        && data.duration is string && data.duration.size() >= 1 && data.duration.size() <= 40
+        && data.createdAt == request.time;
+    }
+
+    // Şema Doğrulama: Ön Kayıt / Randevu (appointments alt koleksiyonu)
+    function isValidAppointment(data, userId) {
+      return data.keys().hasAll(['userId', 'fullName', 'phone', 'email', 'goal', 'level', 'preferredTime', 'status', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'fullName', 'phone', 'email', 'goal', 'level', 'preferredTime', 'status', 'createdAt'])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 30
+        && data.email is string && data.email.size() <= 120
+        && data.goal is string && data.goal in ['baslangic', 'kilo-verme', 'kas-gelistirme', 'form-koruma']
+        && data.level is string && data.level in ['Başlangıç', 'Orta', 'İleri']
+        && data.preferredTime is string && data.preferredTime.size() >= 1 && data.preferredTime.size() <= 60
+        && isValidContentStatus(data.status)
+        && data.createdAt == request.time;
+    }
+
+    // Şema Doğrulama: Antrenman Planı (workoutPlans koleksiyonu)
+    function isValidWorkoutPlan(data) {
+      return data.keys().hasAll(['userId', 'authorName', 'title', 'goal', 'level', 'equipmentSummary', 'notes', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'authorName', 'title', 'goal', 'level', 'equipmentSummary', 'notes', 'status', 'createdAt', 'updatedAt'])
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.goal is string && data.goal in ['baslangic', 'kilo-verme', 'kas-gelistirme', 'form-koruma']
+        && data.level is string && data.level in ['Başlangıç', 'Orta', 'İleri']
+        && data.equipmentSummary is string && data.equipmentSummary.size() >= 2 && data.equipmentSummary.size() <= 400
+        && data.notes is string && data.notes.size() <= 500
+        && isValidContentStatus(data.status)
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Paylaşılan Antrenmanlar (sharedRoutines koleksiyonu)
+    function isValidSharedRoutine(data) {
+      return data.keys().hasAll(['userId', 'authorName', 'title', 'durationMin', 'targetDays', 'category', 'equipments', 'steps', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'authorName', 'title', 'durationMin', 'targetDays', 'category', 'equipments', 'steps', 'status', 'rejectionReason', 'likesCount', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'])
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.durationMin is number && data.durationMin >= 1 && data.durationMin <= 600
+        && data.targetDays is number && data.targetDays >= 1 && data.targetDays <= 30
+        && data.category is string && data.category in ['Isınma', 'Kardiyo', 'Kuvvet', 'Esneklik']
+        && data.equipments is list && data.equipments.size() >= 2 && data.equipments.size() <= 30 && data.equipments[0] is string && data.equipments[0].size() <= 100
+        && data.steps is list && data.steps.size() >= 2 && data.steps.size() <= 30 && data.steps[0] is string && data.steps[0].size() <= 300
+        && isValidContentStatus(data.status)
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 400))
+        && (!('likesCount' in data) || (data.likesCount is number && data.likesCount >= 0 && data.likesCount <= 1000000))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() >= 1 && data.reviewedBy.size() <= 100))
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Antrenman Beğenisi (likedRoutines alt koleksiyonu)
+    function isValidRoutineLike(data, userId, routineId) {
+      return data.keys().hasAll(['userId', 'routineId', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'routineId', 'createdAt'])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && data.routineId is string && data.routineId == routineId && data.routineId.size() >= 1 && data.routineId.size() <= 128
+        && data.createdAt == request.time;
+    }
+
+    // 1. Kullanıcılar Koleksiyonu (/users/{userId})
+    // KURAL: Kullanıcı profilini sadece sahibi veya yönetici okuyabilir. Yeni kayıtlarda rol zorunlu olarak "kullanici" olur ve kimse kendi rolünü değiştiremez.
+    match /users/{userId} {
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+      allow list: if isAdmin();
+      // İlk oluşturmada rol yalnızca "kullanici" olabilir.
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().rol == 'kullanici';
+      // Güncellemede mevcut rol alanı kesinlikle değiştirilemez (kimse kendi rolünü değiştiremez).
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && (
+          ('rol' in existing() && incoming().rol == existing().rol && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'goal', 'level', 'heightCm', 'weightKg', 'weeklyDays', 'updatedAt'])) ||
+          (!('rol' in existing()) && incoming().rol == 'kullanici' && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'rol', 'goal', 'level', 'heightCm', 'weightKg', 'weeklyDays', 'updatedAt']))
+        );
+
+      // 2. Favoriler Alt Koleksiyonu (/users/{userId}/favorites/{equipmentId})
+      // KURAL: Favoriler sadece sahibine açıktır; yalnızca sahibi okuyabilir, ekleyebilir ve silebilir.
+      match /favorites/{equipmentId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(equipmentId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(equipmentId)
+          && isValidFavoriteEquipment(incoming(), userId, equipmentId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(equipmentId);
+      }
+
+      // 2b. Beğenilen Antrenmanlar Alt Koleksiyonu (/users/{userId}/likedRoutines/{routineId})
+      // KURAL: Kullanıcının beğendiği antrenman kayıtları sadece sahibine açıktır.
+      match /likedRoutines/{routineId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(routineId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(routineId)
+          && isValidRoutineLike(incoming(), userId, routineId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(routineId);
+      }
+
+      // 3. Ön Kayıt / Randevular Alt Koleksiyonu (/users/{userId}/appointments/{appointmentId})
+      // KURAL: Randevuları yalnızca sahibi ve yönetici görüntüleyip yönetebilir.
+      match /appointments/{appointmentId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(appointmentId);
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin();
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(appointmentId)
+          && isValidAppointment(incoming(), userId);
+        allow update: if isValidId(userId)
+          && isValidId(appointmentId)
+          && isValidAppointment(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && (
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'preferredTime'])) ||
+            isAdmin()
+          );
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(appointmentId);
+      }
+    }
+
+    // 4. Antrenman Planları Koleksiyonu (/workoutPlans/{planId})
+    // KURAL: Yayındaki antrenman planlarını herkes okuyabilir; diğerlerini sadece sahibi ve yönetici okuyabilir.
+    // İçeriği sadece sahibi düzenleyebilir (durumu sadece "taslak" veya "onay bekliyor" yapabilir).
+    // Durumu "yayında" veya "reddedildi" yapmak sadece yöneticiye açıktır.
+    // Silme işlemini sadece sahibi veya yönetici yapabilir.
+    match /workoutPlans/{planId} {
+      allow get: if isValidId(planId) && (
+        resource.data.status in ['yayında', 'yayinda'] ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if resource.data.status in ['yayında', 'yayinda'] ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(planId)
+        && isValidWorkoutPlan(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && isOwnerAllowedStatus(incoming().status);
+
+      allow update: if isSignedIn()
+        && isValidId(planId)
+        && isValidWorkoutPlan(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Sahibi antrenman bilgilerini düzenleyebilir ancak durumu yalnızca "taslak" veya "onay bekliyor" yapabilir.
+          (resource.data.userId == request.auth.uid
+            && isOwnerAllowedStatus(incoming().status)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'goal', 'level', 'equipmentSummary', 'notes', 'status', 'updatedAt'])) ||
+          // Durumu "yayında" veya "reddedildi" yapmak sadece yöneticiye açıktır.
+          (isAdmin()
+            && isAdminDecisionStatus(incoming().status)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(planId)
+        && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    // 5. Paylaşılan Antrenmanlar Koleksiyonu (/sharedRoutines/{routineId})
+    // KURAL 1: Yayındaki antrenmanları herkes (giriş yapmamış ziyaretçiler dahil) okuyabilir; diğer durumdakileri ("taslak", "onay bekliyor", "reddedildi") sadece sahibi ve yönetici okuyabilir.
+    // KURAL 2: Antrenmanı sadece sahibi oluşturabilir ve düzenleyebilir; sahibi durumu yalnızca "taslak" veya "onay bekliyor" yapabilir.
+    // KURAL 3: Durumu "yayında" veya "reddedildi" yapmak sadece yöneticiye açıktır.
+    // KURAL 4: Antrenmanı sadece sahibi silebilir; yönetici de her antrenmanı silebilir.
+    match /sharedRoutines/{routineId} {
+      // Okuma (get ve list): Yayındaki antrenmanlar herkese açık; diğerleri sadece sahibine ve yöneticiye açık.
+      allow get: if isValidId(routineId) && (
+        resource.data.status in ['yayında', 'yayinda'] ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if resource.data.status in ['yayında', 'yayinda'] ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        isAdmin();
+
+      // Oluşturma: Sadece giriş yapmış kullanıcı kendi adına "taslak" veya "onay bekliyor" durumunda oluşturabilir.
+      allow create: if isSignedIn()
+        && isValidId(routineId)
+        && isValidSharedRoutine(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && isOwnerAllowedStatus(incoming().status);
+
+      // Güncelleme:
+      // - Antrenman içeriğini sadece sahibi düzenleyebilir ve durumu yalnızca "taslak" veya "onay bekliyor" olabilir.
+      // - Durumu "yayında" veya "reddedildi" yapmak (karar bilgisiyle birlikte) sadece yöneticiye açıktır.
+      // - Yayındaki bir antrenmanın beğeni sayısını giriş yapmış kullanıcılar güncelleyebilir.
+      allow update: if isSignedIn()
+        && isValidId(routineId)
+        && isValidSharedRoutine(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (resource.data.userId == request.auth.uid
+            && isOwnerAllowedStatus(incoming().status)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'durationMin', 'targetDays', 'category', 'equipments', 'steps', 'status', 'rejectionReason', 'updatedAt'])) ||
+          (isAdmin()
+            && isAdminDecisionStatus(incoming().status)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason', 'reviewedBy', 'reviewedAt', 'updatedAt'])) ||
+          (resource.data.status in ['yayında', 'yayinda']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']))
+        );
+
+      // Silme: Antrenmanı sadece sahibi silebilir; yönetici her antrenmanı silebilir.
+      allow delete: if isSignedIn()
+        && isValidId(routineId)
+        && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+  }
+}
+

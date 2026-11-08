@@ -1,0 +1,8 @@
+{
+  "name": "Akın Fitness Salonu",
+  "description": "Kayıt olmadan önce salonu tanıtan, sana uygun aletleri gösteren ve spora nasıl başlayacağını keşfettiren akıllı rehber ve üyelik web uygulaması.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
