@@ -19,8 +19,8 @@
         },
         "rol": {
           "type": "string",
-          "description": "Kullanıcının sistemdeki yetki rolü (varsayılan: kullanici). Uygulamadan değiştirilemez.",
-          "enum": ["kullanici", "yonetici"]
+          "description": "Kullanıcının sistemdeki yetki rolü (varsayılan: kullanici). Yalnızca yönetici tarafından atanabilir.",
+          "enum": ["kullanici", "antrenor", "yonetici"]
         },
         "goal": {
           "type": "string",
@@ -44,13 +44,52 @@
           "type": "number",
           "description": "Haftalık hedef antrenman günü sayısı."
         },
+        "kvkkConsent": {
+          "type": "boolean",
+          "description": "KVKK aydınlatma metni ve açık rıza onayı."
+        },
+        "kvkkConsentAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "KVKK açık rıza onay zamanı."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Hesabın oluşturulma zamanı."
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
           "description": "Son güncellenme zamanı."
         }
       },
-      "required": ["userId", "displayName", "rol", "goal", "level", "heightCm", "weightKg", "weeklyDays", "updatedAt"]
+      "required": ["userId", "displayName", "goal", "level", "heightCm", "weightKg", "weeklyDays", "updatedAt"]
+    },
+    "UserRoleRecord": {
+      "title": "UserRoleRecord",
+      "description": "Kullanıcının sistemdeki yetki rolü (kullanici, antrenor, yonetici). Profil dokümanından izole edilmiştir.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rol": {
+          "type": "string",
+          "enum": ["kullanici", "antrenor", "yonetici"]
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "rol", "updatedAt"]
     },
     "FavoriteEquipment": {
       "title": "FavoriteEquipment",
@@ -147,14 +186,58 @@
         },
         "preferredTime": {
           "type": "string",
-          "description": "Tercih edilen ziyaret saati aralığı.",
+          "description": "Tercih edilen ziyaret tarih, saat ve saat dilimi.",
           "minLength": 1,
-          "maxLength": 60
+          "maxLength": 100
+        },
+        "appointmentDate": {
+          "type": "string",
+          "description": "Takvim ziyaret tarihi (YYYY-MM-DD).",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "appointmentSlot": {
+          "type": "string",
+          "description": "Saat dilimi slotu (HH:MM).",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^[0-9]{2}:[0-9]{2}$"
+        },
+        "timezone": {
+          "type": "string",
+          "description": "Seçilen saat dilimi (örn. Europe/Istanbul).",
+          "maxLength": 40
+        },
+        "slotId": {
+          "type": "string",
+          "description": "Kontenjan slot belgesi kimliği.",
+          "maxLength": 160
+        },
+        "rescheduledFrom": {
+          "type": "string",
+          "description": "Erteleme durumunda önceki randevu zamanı.",
+          "maxLength": 100
+        },
+        "cancelReason": {
+          "type": "string",
+          "description": "İptal gerekçesi (opsiyonel).",
+          "maxLength": 240
         },
         "status": {
           "type": "string",
           "description": "Randevu ve içerik onay durumu.",
-          "enum": ["taslak", "onay bekliyor", "yayında", "reddedildi"]
+          "enum": ["taslak", "onay bekliyor", "yayında", "reddedildi", "iptal edildi"]
+        },
+        "reviewedBy": {
+          "type": "string",
+          "description": "Randevu talebini onaylayan veya reddeden yöneticinin adı.",
+          "maxLength": 100
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Yöneticinin karar verdiği tarih ve saat."
         },
         "createdAt": {
           "type": "string",
@@ -262,6 +345,11 @@
           "description": "Antrenman kategorisi.",
           "enum": ["Isınma", "Kardiyo", "Kuvvet", "Esneklik"]
         },
+        "goal": {
+          "type": "string",
+          "description": "Programın odaklandığı spor hedefi (opsiyonel).",
+          "enum": ["baslangic", "kilo-verme", "kas-gelistirme", "form-koruma"]
+        },
         "equipments": {
           "type": "array",
           "description": "Kullanılan spor aletleri / ekipman etiketleri (en az 2)."
@@ -284,6 +372,14 @@
           "type": "number",
           "description": "Antrenman programının aldığı toplam beğeni sayısı."
         },
+        "ratingSum": {
+          "type": "number",
+          "description": "Topluluk değerlendirme puanlarının toplamı."
+        },
+        "ratingCount": {
+          "type": "number",
+          "description": "Topluluk değerlendirme ve yorum sayısı."
+        },
         "reviewedBy": {
           "type": "string",
           "description": "Onay veya ret kararını veren yöneticinin adı.",
@@ -293,6 +389,10 @@
           "type": "string",
           "format": "date-time",
           "description": "Yöneticinin karar verdiği tarih ve saat."
+        },
+        "weekNumber": {
+          "type": "number",
+          "description": "Progressive overload hafta numarası (1-52, opsiyonel)."
         },
         "createdAt": {
           "type": "string",
@@ -331,9 +431,1324 @@
         }
       },
       "required": ["userId", "routineId", "createdAt"]
+    },
+    "AiUsage": {
+      "title": "AiUsage",
+      "description": "Kullanıcının günlük yapay zekâ antrenman planı istek sayacı ve kısa süreli hız sınırı penceresi.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Kullanıcının UID değeri.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "description": "Türkiye saatiyle tarih (YYYY-AA-GG).",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "count": {
+          "type": "number",
+          "description": "Günlük kullanılan yapay zekâ istek sayısı (1-20)."
+        },
+        "windowStart": {
+          "type": "string",
+          "format": "date-time",
+          "description": "60 saniyelik hız sınırı penceresinin başlangıç zamanı."
+        },
+        "windowCount": {
+          "type": "number",
+          "description": "Aktif 60 saniyelik penceredeki istek sayısı (1-5)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Son kullanım zamanı."
+        }
+      },
+      "required": ["userId", "date", "count", "windowStart", "windowCount", "updatedAt"]
+    },
+    "PublicAppointment": {
+      "title": "PublicAppointment",
+      "description": "Giriş yapmamış ziyaretçilerin ön kayıt ve salon tanıtım randevusu talepleri.",
+      "type": "object",
+      "properties": {
+        "fullName": {
+          "type": "string",
+          "description": "Başvuru sahibinin adı ve soyadı.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "description": "İletişim telefon numarası.",
+          "minLength": 5,
+          "maxLength": 30
+        },
+        "email": {
+          "type": "string",
+          "description": "İsteğe bağlı iletişim e-posta adresi.",
+          "maxLength": 120
+        },
+        "goal": {
+          "type": "string",
+          "description": "Seçilen öncelikli spor hedefi.",
+          "enum": ["baslangic", "kilo-verme", "kas-gelistirme", "form-koruma"]
+        },
+        "level": {
+          "type": "string",
+          "description": "Mevcut deneyim seviyesi.",
+          "enum": ["Başlangıç", "Orta", "İleri"]
+        },
+        "preferredTime": {
+          "type": "string",
+          "description": "Tercih edilen ziyaret tarih, saat ve saat dilimi.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "appointmentDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "appointmentSlot": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^[0-9]{2}:[0-9]{2}$"
+        },
+        "timezone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "slotId": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "rescheduledFrom": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "cancelReason": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "status": {
+          "type": "string",
+          "description": "Randevu talep durumu.",
+          "enum": ["onay bekliyor", "yayında", "reddedildi", "iptal edildi"]
+        },
+        "reviewedBy": {
+          "type": "string",
+          "description": "Kararı veren yöneticinin adı.",
+          "maxLength": 100
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Karar tarih ve saati."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Oluşturulma zamanı."
+        }
+      },
+      "required": ["fullName", "phone", "email", "goal", "level", "preferredTime", "status", "createdAt"]
+    },
+    "WorkoutLog": {
+      "title": "WorkoutLog",
+      "description": "Üyenin tamamladığı antrenman oturumlarına ait set, ağırlık, süre ve tarih ilerleme kaydı.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Kaydı oluşturan üyenin UID değeri.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "routineId": {
+          "type": "string",
+          "description": "İlişkili antrenman programının kimliği (opsiyonel).",
+          "maxLength": 128
+        },
+        "routineTitle": {
+          "type": "string",
+          "description": "Tamamlanan antrenman başlığı.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "description": "Antrenman kategorisi.",
+          "enum": ["Isınma", "Kardiyo", "Kuvvet", "Esneklik"]
+        },
+        "muscleGroup": {
+          "type": "string",
+          "description": "Hedeflenen birincil kas grubu (opsiyonel).",
+          "enum": ["Göğüs", "Sırt", "Bacak", "Omuz", "Kol", "Karın / Core", "Kardiyo / Tüm Vücut"]
+        },
+        "completedSets": {
+          "type": "number",
+          "description": "Tamamlanan toplam set sayısı (1-100)."
+        },
+        "weightKg": {
+          "type": "number",
+          "description": "Ortalama veya en yüksek çalışma ağırlığı (kg, 0-1000)."
+        },
+        "durationMin": {
+          "type": "number",
+          "description": "Antrenman süresi (1-600 dk)."
+        },
+        "performedDate": {
+          "type": "string",
+          "description": "Antrenmanın yapıldığı tarih (YYYY-AA-GG).",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "notes": {
+          "type": "string",
+          "description": "İsteğe bağlı antrenman notu.",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Kaydın oluşturulma zamanı."
+        }
+      },
+      "required": ["userId", "routineTitle", "category", "completedSets", "weightKg", "durationMin", "performedDate", "createdAt"]
+    },
+    "WeightLog": {
+      "title": "WeightLog",
+      "description": "Üyenin zaman içindeki vücut kilo ölçüm kayıtları.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Kaydı oluşturan üyenin UID değeri.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "weightKg": {
+          "type": "number",
+          "description": "Ölçülen vücut ağırlığı (kg, 20-400)."
+        },
+        "bodyFatPct": {
+          "type": "number",
+          "description": "Tahmini vücut yağ oranı (%, 3-65, opsiyonel)."
+        },
+        "waistCm": {
+          "type": "number",
+          "description": "Bel çevresi ölçüsü (cm, 40-220, opsiyonel)."
+        },
+        "chestCm": {
+          "type": "number",
+          "description": "Göğüs çevresi ölçüsü (cm, 50-220, opsiyonel)."
+        },
+        "armCm": {
+          "type": "number",
+          "description": "Kol (biceps) çevresi ölçüsü (cm, 15-80, opsiyonel)."
+        },
+        "recordedDate": {
+          "type": "string",
+          "description": "Ölçüm tarihi (YYYY-AA-GG).",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "notes": {
+          "type": "string",
+          "description": "İsteğe bağlı ölçüm notu.",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Ölçüm kaydı zamanı."
+        }
+      },
+      "required": ["userId", "weightKg", "recordedDate", "createdAt"]
+    },
+    "MembershipPackage": {
+      "title": "MembershipPackage",
+      "description": "Aylık, 3 aylık, 6 aylık ve yıllık salon üyelik paketleri ve yönetici tarafından belirlenen fiyatlar.",
+      "type": "object",
+      "properties": {
+        "packageId": {
+          "type": "string",
+          "enum": ["monthly", "quarterly", "semiannual", "yearly"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "durationMonths": {
+          "type": "number",
+          "description": "Paket süresi (1, 3, 6 veya 12 ay)."
+        },
+        "priceTry": {
+          "type": "number",
+          "description": "Yönetici tarafından belirlenen paket fiyatı (TL)."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "features": {
+          "type": "array",
+          "description": "Pakete dahil olan özellikler."
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["packageId", "name", "durationMonths", "priceTry", "description", "features", "isActive", "updatedAt"]
+    },
+    "UserMembership": {
+      "title": "UserMembership",
+      "description": "Üyenin aktif, dondurulmuş veya süresi dolmuş salon üyeliği ve otomatik hesaplanan başlangıç/bitiş tarihleri.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "packageId": {
+          "type": "string",
+          "enum": ["monthly", "quarterly", "semiannual", "yearly"]
+        },
+        "packageName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "durationMonths": {
+          "type": "number"
+        },
+        "priceTry": {
+          "type": "number"
+        },
+        "startDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "endDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["aktif", "dondurulmuş", "süresi dolmuş"]
+        },
+        "frozenAt": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "freezeReason": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "memberName", "packageId", "packageName", "durationMonths", "priceTry", "startDate", "endDate", "status", "createdAt", "updatedAt"]
+    },
+    "MembershipPayment": {
+      "title": "MembershipPayment",
+      "description": "Üyelik satın alma ve yenileme işlemlerine ait ödeme geçmişi kaydı.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "packageId": {
+          "type": "string",
+          "enum": ["monthly", "quarterly", "semiannual", "yearly"]
+        },
+        "packageName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "durationMonths": {
+          "type": "number"
+        },
+        "amountTry": {
+          "type": "number"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["Kredi / Banka Kartı", "Havale / EFT", "Salon Veznesi"]
+        },
+        "transactionType": {
+          "type": "string",
+          "enum": ["Yeni Üyelik", "Üyelik Yenileme", "Aidat Tahsilatı"]
+        },
+        "periodStart": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "periodEnd": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ödendi", "beklemede", "gecikmiş"]
+        },
+        "dueDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "paidDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "paymentProvider": {
+          "type": "string",
+          "enum": ["stripe", "iyzico", "manual"]
+        },
+        "providerTransactionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "receiptNumber": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "cardLast4": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 4,
+          "pattern": "^[0-9]{4}$"
+        },
+        "cardBrand": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "memberName", "packageId", "packageName", "durationMonths", "amountTry", "paymentMethod", "transactionType", "periodStart", "periodEnd", "status", "createdAt"]
+    },
+    "GymCheckIn": {
+      "title": "GymCheckIn",
+      "description": "Üyenin QR kod ile salona giriş tarih, saat ve devam sıklığı kaydı.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "qrCode": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 150
+        },
+        "checkInDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "checkInTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^[0-9]{2}:[0-9]{2}$"
+        },
+        "checkOutTime": {
+          "type": "string",
+          "maxLength": 5
+        },
+        "relatedClassTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "entryMethod": {
+          "type": "string",
+          "enum": ["QR Okuma", "Yönetici Girişi"]
+        },
+        "membershipStatus": {
+          "type": "string",
+          "enum": ["aktif", "dondurulmuş", "süresi dolmuş", "yok"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "memberName", "qrCode", "checkInDate", "checkInTime", "entryMethod", "membershipStatus", "createdAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Sistem yöneticilerinin salt okunur yetki kaydı.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["yonetici"]
+        }
+      }
+    },
+    "TrainerAssignment": {
+      "title": "TrainerAssignment",
+      "description": "Yönetici tarafından üyelere yapılan antrenör atama kaydı (belge kimliği üyenin UID değeridir).",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "trainerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trainerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "specialty": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "status": {
+          "type": "string",
+          "enum": ["aktif", "pasif"]
+        },
+        "assignedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["memberId", "memberName", "trainerId", "trainerName", "status", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "TrainerProgram": {
+      "title": "TrainerProgram",
+      "description": "Antrenör tarafından atanan üyeye özel hazırlanan ve güncellenebilen antrenman programı.",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "trainerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trainerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "goal": {
+          "type": "string",
+          "enum": ["baslangic", "kilo-verme", "kas-gelistirme", "form-koruma"]
+        },
+        "level": {
+          "type": "string",
+          "enum": ["Başlangıç", "Orta", "İleri"]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Isınma", "Kardiyo", "Kuvvet", "Esneklik"]
+        },
+        "durationMin": {
+          "type": "number"
+        },
+        "weeklyDays": {
+          "type": "number"
+        },
+        "equipments": {
+          "type": "array",
+          "description": "Programda kullanılacak ekipman listesi (1-20 adet)."
+        },
+        "exercises": {
+          "type": "array",
+          "description": "Hareket, set ve tekrar adımları (1-25 adet)."
+        },
+        "trainerNotes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["taslak", "aktif", "tamamlandı"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["memberId", "memberName", "trainerId", "trainerName", "title", "goal", "level", "category", "durationMin", "weeklyDays", "equipments", "exercises", "status", "createdAt", "updatedAt"]
+    },
+    "TrainerFeedback": {
+      "title": "TrainerFeedback",
+      "description": "Antrenörün atanan üyeye verdiği performans, teknik ve toparlanma geri bildirimi.",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "trainerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trainerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "topic": {
+          "type": "string",
+          "enum": ["Performans Değerlendirmesi", "Form & Teknik", "Beslenme & Toparlanma", "Hedef Güncelleme"]
+        },
+        "rating": {
+          "type": "string",
+          "enum": ["Harika", "İyi", "Geliştirilmeli"]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 800
+        },
+        "relatedDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "memberRead": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["memberId", "memberName", "trainerId", "trainerName", "topic", "rating", "message", "relatedDate", "memberRead", "createdAt", "updatedAt"]
+    },
+    "TrainingAppointment": {
+      "title": "TrainingAppointment",
+      "description": "Antrenör ve üye arasındaki birebir antrenman veya ölçüm randevusu.",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "trainerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trainerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "appointmentDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "appointmentTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^[0-9]{2}:[0-9]{2}$"
+        },
+        "timezone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "durationMin": {
+          "type": "number"
+        },
+        "focusArea": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "rescheduledFrom": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "cancelReason": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "status": {
+          "type": "string",
+          "enum": ["beklemede", "onaylandı", "tamamlandı", "iptal edildi"]
+        },
+        "requestedBy": {
+          "type": "string",
+          "enum": ["antrenor", "uye"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["memberId", "memberName", "trainerId", "trainerName", "appointmentDate", "appointmentTime", "durationMin", "focusArea", "status", "requestedBy", "createdAt", "updatedAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Üye ve antrenörler için uygulama içi antrenman, üyelik, program, randevu ve devamlılık bildirimleri.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Bildirimi alacak kullanıcının UID değeri.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderId": {
+          "type": "string",
+          "description": "Bildirimi oluşturan kullanıcının veya sistem tetikleyicisinin UID değeri.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Bildirimi gönderen kişi veya modül adı.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "type": {
+          "type": "string",
+          "description": "Bildirim kategorisi.",
+          "enum": [
+            "workout_reminder",
+            "membership_expiry",
+            "new_program",
+            "program_approved",
+            "appointment_status",
+            "inactivity_reminder",
+            "dues_reminder",
+            "class_booking"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "message": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 500
+        },
+        "actionView": {
+          "type": "string",
+          "enum": ["my-workouts", "membership", "classes", "trainer-panel", "explore", "profile"]
+        },
+        "relatedId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "isRead": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "senderId", "senderName", "type", "title", "message", "isRead", "createdAt", "updatedAt"]
+    },
+    "NutritionTarget": {
+      "title": "NutritionTarget",
+      "description": "Üyenin günlük kalori, makro (protein, karbonhidrat, yağ) ve su tüketimi hedefleri.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Hedefin sahibi üyenin UID değeri.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "goal": {
+          "type": "string",
+          "description": "Beslenme hedefi.",
+          "enum": ["baslangic", "kilo-verme", "kas-gelistirme", "form-koruma"]
+        },
+        "dailyCalorieTarget": {
+          "type": "number",
+          "description": "Günlük hedef kalori (kcal)."
+        },
+        "proteinTargetG": {
+          "type": "number",
+          "description": "Günlük protein hedefi (gram)."
+        },
+        "carbsTargetG": {
+          "type": "number",
+          "description": "Günlük karbonhidrat hedefi (gram)."
+        },
+        "fatTargetG": {
+          "type": "number",
+          "description": "Günlük yağ hedefi (gram)."
+        },
+        "waterTargetMl": {
+          "type": "number",
+          "description": "Günlük su tüketim hedefi (ml)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Son güncellenme zamanı."
+        }
+      },
+      "required": ["userId", "goal", "dailyCalorieTarget", "proteinTargetG", "carbsTargetG", "fatTargetG", "waterTargetMl", "updatedAt"]
+    },
+    "MealLog": {
+      "title": "MealLog",
+      "description": "Üyenin günlük öğün, kalori ve makro besin kaydı.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Kaydı ekleyen üyenin UID değeri.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mealType": {
+          "type": "string",
+          "description": "Öğün türü.",
+          "enum": ["Kahvaltı", "Öğle", "Akşam", "Ara Öğün"]
+        },
+        "foodName": {
+          "type": "string",
+          "description": "Yiyecek veya öğün adı.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "portionLabel": {
+          "type": "string",
+          "description": "Porsiyon veya miktar açıklaması.",
+          "maxLength": 80
+        },
+        "calories": {
+          "type": "number",
+          "description": "Öğün kalorisi (kcal)."
+        },
+        "proteinG": {
+          "type": "number",
+          "description": "Protein miktarı (gram)."
+        },
+        "carbsG": {
+          "type": "number",
+          "description": "Karbonhidrat miktarı (gram)."
+        },
+        "fatG": {
+          "type": "number",
+          "description": "Yağ miktarı (gram)."
+        },
+        "loggedDate": {
+          "type": "string",
+          "description": "Öğünün tüketildiği tarih (YYYY-MM-DD).",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "notes": {
+          "type": "string",
+          "description": "İsteğe bağlı öğün notu.",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Oluşturulma zamanı."
+        }
+      },
+      "required": ["userId", "mealType", "foodName", "calories", "proteinG", "carbsG", "fatG", "loggedDate", "createdAt"]
+    },
+    "WaterLog": {
+      "title": "WaterLog",
+      "description": "Üyenin gün bazlı su tüketim kaydı (ml).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Üyenin UID değeri.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "description": "Kayıt tarihi (YYYY-MM-DD).",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "amountMl": {
+          "type": "number",
+          "description": "Tüketilen toplam su miktarı (ml)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Son güncellenme zamanı."
+        }
+      },
+      "required": ["userId", "date", "amountMl", "updatedAt"]
+    },
+    "AdminBackup": {
+      "title": "AdminBackup",
+      "description": "Yönetici tarafından oluşturulan üye, ödeme ve antrenman veri yedekleme özeti.",
+      "type": "object",
+      "properties": {
+        "backupId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["full-snapshot", "memberships-payments", "workouts-analytics"]
+        },
+        "totalRecords": {
+          "type": "number"
+        },
+        "checksum": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["backupId", "createdBy", "createdByName", "scope", "totalRecords", "checksum", "createdAt"]
+    },
+    "AppointmentSlot": {
+      "title": "AppointmentSlot",
+      "description": "Tanıtım turu ve birebir antrenman randevu takvimi saat kontenjanları.",
+      "type": "object",
+      "properties": {
+        "slotId": { "type": "string", "maxLength": 160 },
+        "slotType": { "type": "string", "enum": ["tour", "pt"] },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "time": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^[0-9]{2}:[0-9]{2}$" },
+        "trainerId": { "type": "string", "maxLength": 128 },
+        "capacity": { "type": "number" },
+        "bookedCount": { "type": "number" },
+        "isBlocked": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slotId", "slotType", "date", "time", "capacity", "bookedCount", "updatedAt"]
+    },
+    "GymOccupancy": {
+      "title": "GymOccupancy",
+      "description": "Salon anlık doluluk göstergesi (aktif içerideki kişi sayısı ve kapasite).",
+      "type": "object",
+      "properties": {
+        "currentCount": { "type": "number" },
+        "maxCapacity": { "type": "number" },
+        "peakHoursNote": { "type": "string", "maxLength": 160 },
+        "updatedBy": { "type": "string", "maxLength": 100 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["currentCount", "maxCapacity", "updatedAt"]
+    },
+    "GroupClass": {
+      "title": "GroupClass",
+      "description": "Salon haftalık grup dersi programı ve kontenjan bilgisi.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "category": { "type": "string", "enum": ["Pilates", "Spinning", "HIIT", "Yoga", "Kuvvet", "Fonksiyonel"] },
+        "instructorName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "dayOfWeek": { "type": "string", "enum": ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"] },
+        "classDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "startTime": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^[0-9]{2}:[0-9]{2}$" },
+        "durationMin": { "type": "number" },
+        "studioRoom": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "level": { "type": "string", "enum": ["Başlangıç", "Orta", "İleri"] },
+        "capacity": { "type": "number" },
+        "enrolledCount": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "title", "category", "instructorName", "dayOfWeek", "classDate", "startTime", "durationMin", "studioRoom", "level", "capacity", "enrolledCount", "isActive", "createdAt", "updatedAt"]
+    },
+    "ClassBooking": {
+      "title": "ClassBooking",
+      "description": "Üyenin grup dersine yaptığı rezervasyon ve katılım durumu.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classTitle": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "status": { "type": "string", "enum": ["kayıtlı", "katıldı"] },
+        "bookedAt": { "type": "string", "format": "date-time" },
+        "checkedInAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "classTitle", "userId", "memberName", "status", "bookedAt"]
+    },
+    "TrainerProgressNote": {
+      "title": "TrainerProgressNote",
+      "description": "Antrenörün atanan üye için tuttuğu tarih bazlı ilerleme, form ve hedef notları.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "trainerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "trainerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "noteDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "milestoneTitle": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "observation": { "type": "string", "minLength": 5, "maxLength": 1000 },
+        "nextTarget": { "type": "string", "maxLength": 300 },
+        "weightKgSnapshot": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["shared", "trainer_only"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "memberName", "trainerId", "trainerName", "noteDate", "milestoneTitle", "observation", "visibility", "createdAt", "updatedAt"]
+    },
+    "RoutineReview": {
+      "title": "RoutineReview",
+      "description": "Üyelerin Keşfet sayfasındaki antrenman programlarına bıraktığı 1-5 yıldız puan ve yorum kaydı.",
+      "type": "object",
+      "properties": {
+        "routineId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["routineId", "userId", "authorName", "rating", "comment", "createdAt", "updatedAt"]
+    },
+    "UserFollowing": {
+      "title": "UserFollowing",
+      "description": "Kullanıcının takip ettiği diğer topluluk üyelerinin kaydı.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetAuthorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "targetUserId", "targetAuthorName", "createdAt"]
+    },
+    "CommunityStats": {
+      "title": "CommunityStats",
+      "description": "Haftalık topluluk liderlik tablosu ve takipçi sayısı için gizlilik uyumlu kamusal profil istatistiği.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "followersCount": { "type": "number" },
+        "weeklyScore": { "type": "number" },
+        "weeklySessions": { "type": "number" },
+        "publishedRoutinesCount": { "type": "number" },
+        "totalLikes": { "type": "number" },
+        "isPublic": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "followersCount", "weeklyScore", "weeklySessions", "publishedRoutinesCount", "totalLikes", "isPublic", "updatedAt"]
+    },
+    "RoutineReport": {
+      "title": "RoutineReport",
+      "description": "Üyelerin uygunsuz veya güvensiz bulduğu antrenman programları için oluşturduğu moderasyon raporu.",
+      "type": "object",
+      "properties": {
+        "routineId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "routineTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "routineAuthorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "routineAuthorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "reporterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "reason": { "type": "string", "enum": ["Uygunsuz İçerik", "Hatalı / Güvensiz Teknik", "Spam / Reklam", "Diğer"] },
+        "details": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["inceleniyor", "çözüldü", "reddedildi"] },
+        "resolution": { "type": "string", "enum": ["yayında_kaldı", "yayından_kaldırıldı", "yoksayıldı"] },
+        "reviewedBy": { "type": "string", "maxLength": 100 },
+        "reviewNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["routineId", "routineTitle", "routineAuthorId", "routineAuthorName", "reporterId", "reporterName", "reason", "status", "createdAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Yönetici panelinde gerçekleştirilen onay, ret, moderasyon, atama ve CSV içe aktarma işlemlerinin değişmez denetim kaydı.",
+      "type": "object",
+      "properties": {
+        "actorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "actionType": {
+          "type": "string",
+          "enum": [
+            "routine_approve",
+            "routine_reject",
+            "bulk_routine_approve",
+            "bulk_routine_reject",
+            "report_resolve",
+            "report_unpublish",
+            "bulk_report_resolve",
+            "appointment_approve",
+            "appointment_reject",
+            "appointment_reschedule",
+            "bulk_appointment_decision",
+            "role_update",
+            "trainer_assign",
+            "membership_update",
+            "package_update",
+            "backup_create",
+            "csv_import"
+          ]
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["routine", "report", "appointment", "user", "membership", "package", "groupClass", "backup"]
+        },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "targetTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 400 },
+        "itemCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorId", "actorName", "actionType", "targetType", "targetId", "targetTitle", "summary", "createdAt"]
+    },
+    "MonthlyChallenge": {
+      "title": "MonthlyChallenge",
+      "description": "Aylık salon içi meydan okuma (ör. Bu ay 12 gün gel, Toplam 10 ton hacim) ve rozet hedefi.",
+      "type": "object",
+      "properties": {
+        "challengeId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "monthKey": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^[0-9]{4}-[0-9]{2}$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 300 },
+        "metricType": { "type": "string", "enum": ["gym_days", "volume_kg", "workout_sessions", "active_minutes"] },
+        "targetValue": { "type": "number" },
+        "unitLabel": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "badgeId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "badgeTitle": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "badgeTier": { "type": "string", "enum": ["bronz", "gumus", "altin"] },
+        "participantsCount": { "type": "number" },
+        "completedCount": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["challengeId", "monthKey", "title", "description", "metricType", "targetValue", "unitLabel", "badgeId", "badgeTitle", "badgeTier", "participantsCount", "completedCount", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ChallengeParticipant": {
+      "title": "ChallengeParticipant",
+      "description": "Aylık meydan okumaya katılan üyenin canlı ilerlemesi, mikro topluluk desteği ve kazandığı rozet durumu.",
+      "type": "object",
+      "properties": {
+        "challengeId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "monthKey": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^[0-9]{4}-[0-9]{2}$" },
+        "currentValue": { "type": "number" },
+        "targetValue": { "type": "number" },
+        "progressPct": { "type": "number" },
+        "isCompleted": { "type": "boolean" },
+        "badgeTitle": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "badgeTier": { "type": "string", "enum": ["bronz", "gumus", "altin"] },
+        "cheersCount": { "type": "number" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["challengeId", "userId", "displayName", "monthKey", "currentValue", "targetValue", "progressPct", "isCompleted", "badgeTitle", "badgeTier", "cheersCount", "joinedAt", "updatedAt"]
+    },
+    "ChallengeCheer": {
+      "title": "ChallengeCheer",
+      "description": "Mikro topluluk içinde katılımcıya verilen destek/alkış kaydı (katılımcı başına tek destek).",
+      "type": "object",
+      "properties": {
+        "challengeId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["challengeId", "targetUserId", "senderId", "senderName", "createdAt"]
+    },
+    "PushSubscription": {
+      "title": "PushSubscription",
+      "description": "Üyenin Web Push (FCM veya tarayıcı bildirimi) cihaz aboneliği ve 1 saat kala hatırlatma tercihleri.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelMode": { "type": "string", "enum": ["fcm", "browser"] },
+        "fcmToken": { "type": "string", "minLength": 10, "maxLength": 512 },
+        "enabled": { "type": "boolean" },
+        "approvedAppointments": { "type": "boolean" },
+        "upcomingClasses": { "type": "boolean" },
+        "minutesBefore": { "type": "number" },
+        "userAgent": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceId", "channelMode", "enabled", "approvedAppointments", "upcomingClasses", "minutesBefore", "updatedAt"]
     }
   },
   "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Sistem yöneticilerinin yetki doğrulama belgeleri."
+    },
+    "/userRoles/{userId}": {
+      "schema": { "$ref": "#/entities/UserRoleRecord" },
+      "description": "Profil dokümanından izole edilmiş kullanıcı rol kayıtları."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Kullanıcının kişisel spor profili, seçtiği hedef ve seviye bilgileri."
@@ -346,9 +1761,81 @@
       "schema": { "$ref": "#/entities/RoutineLike" },
       "description": "Kullanıcının beğendiği antrenman programları."
     },
+    "/users/{userId}/aiUsage/{dateStr}": {
+      "schema": { "$ref": "#/entities/AiUsage" },
+      "description": "Kullanıcının günlük yapay zekâ istek kotası."
+    },
+    "/users/{userId}/workoutLogs/{logId}": {
+      "schema": { "$ref": "#/entities/WorkoutLog" },
+      "description": "Üyenin tamamladığı antrenmanların set, ağırlık, kas grubu, süre ve seri takip kayıtları."
+    },
+    "/users/{userId}/weightLogs/{logId}": {
+      "schema": { "$ref": "#/entities/WeightLog" },
+      "description": "Üyenin vücut kilo değişim grafiği için tarih bazlı ölçüm kayıtları."
+    },
+    "/users/{userId}/memberships/{membershipId}": {
+      "schema": { "$ref": "#/entities/UserMembership" },
+      "description": "Üyenin aktif, dondurulmuş veya süresi dolmuş üyelik kaydı."
+    },
+    "/users/{userId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/MembershipPayment" },
+      "description": "Üyenin üyelik satın alma, yenileme ve aidat ödeme geçmişi."
+    },
+    "/users/{userId}/checkIns/{checkInId}": {
+      "schema": { "$ref": "#/entities/GymCheckIn" },
+      "description": "Üyenin QR kod ile salona giriş-çıkış ve devam takip kayıtları."
+    },
     "/users/{userId}/appointments/{appointmentId}": {
       "schema": { "$ref": "#/entities/Appointment" },
       "description": "Kullanıcının salon turu ve ön kayıt randevu kayıtları."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "Kullanıcının okunmuş/okunmamış uygulama içi bildirim ve hatırlatma kayıtları."
+    },
+    "/users/{userId}/nutritionTargets/{targetId}": {
+      "schema": { "$ref": "#/entities/NutritionTarget" },
+      "description": "Üyenin günlük kalori, makro besin ve su tüketimi hedefleri."
+    },
+    "/users/{userId}/mealLogs/{mealId}": {
+      "schema": { "$ref": "#/entities/MealLog" },
+      "description": "Üyenin öğün bazlı kalori ve protein/karbonhidrat/yağ kayıtları."
+    },
+    "/users/{userId}/waterLogs/{dateStr}": {
+      "schema": { "$ref": "#/entities/WaterLog" },
+      "description": "Üyenin gün bazlı su tüketim takip kayıtları."
+    },
+    "/users/{userId}/following/{targetUserId}": {
+      "schema": { "$ref": "#/entities/UserFollowing" },
+      "description": "Kullanıcının takip ettiği topluluk yazarları."
+    },
+    "/users/{userId}/pushSubscriptions/{deviceId}": {
+      "schema": { "$ref": "#/entities/PushSubscription" },
+      "description": "Üyenin Web Push (FCM) cihaz token ve randevu/ders hatırlatma tercihleri."
+    },
+    "/membershipPackages/{packageId}": {
+      "schema": { "$ref": "#/entities/MembershipPackage" },
+      "description": "Yönetici tarafından fiyatları belirlenen aylık, 3 aylık, 6 aylık ve yıllık üyelik paketleri."
+    },
+    "/publicAppointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/PublicAppointment" },
+      "description": "Giriş yapmamış ziyaretçilerin bıraktığı ön kayıt başvuruları."
+    },
+    "/appointmentSlots/{slotId}": {
+      "schema": { "$ref": "#/entities/AppointmentSlot" },
+      "description": "Randevu takvimi saat kontenjanı ve doluluk belgeleri."
+    },
+    "/gymStatus/{statusId}": {
+      "schema": { "$ref": "#/entities/GymOccupancy" },
+      "description": "Salon anlık doluluk ve kapasite durumu (occupancy dokümanı)."
+    },
+    "/groupClasses/{classId}": {
+      "schema": { "$ref": "#/entities/GroupClass" },
+      "description": "Haftalık salon grup dersleri programı ve kontenjanları."
+    },
+    "/groupClasses/{classId}/bookings/{userId}": {
+      "schema": { "$ref": "#/entities/ClassBooking" },
+      "description": "Üyelerin grup dersi kayıt ve katılım belgeleri."
     },
     "/workoutPlans/{planId}": {
       "schema": { "$ref": "#/entities/WorkoutPlan" },
@@ -357,6 +1844,58 @@
     "/sharedRoutines/{routineId}": {
       "schema": { "$ref": "#/entities/SharedRoutine" },
       "description": "Antrenman Paylaş ekranından üyelerin paylaştığı detaylı antrenman programları."
+    },
+    "/sharedRoutines/{routineId}/reviews/{userId}": {
+      "schema": { "$ref": "#/entities/RoutineReview" },
+      "description": "Yayındaki antrenman programlarına yapılan kullanıcı yorum ve puanlamaları."
+    },
+    "/communityStats/{userId}": {
+      "schema": { "$ref": "#/entities/CommunityStats" },
+      "description": "Haftalık topluluk liderlik tablosu ve takipçi sayıları."
+    },
+    "/routineReports/{reportId}": {
+      "schema": { "$ref": "#/entities/RoutineReport" },
+      "description": "Topluluk moderasyon kuyruğuna düşen rutin raporlama kayıtları."
+    },
+    "/trainerAssignments/{memberId}": {
+      "schema": { "$ref": "#/entities/TrainerAssignment" },
+      "description": "Yönetici tarafından üyelere yapılan aktif antrenör atamaları."
+    },
+    "/trainerPrograms/{programId}": {
+      "schema": { "$ref": "#/entities/TrainerProgram" },
+      "description": "Antrenörlerin atanan üyeler için hazırladığı ve düzenlediği özel antrenman programları."
+    },
+    "/trainerFeedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/TrainerFeedback" },
+      "description": "Antrenörlerin üyelere ilettiği performans ve teknik geri bildirimleri."
+    },
+    "/trainerProgressNotes/{noteId}": {
+      "schema": { "$ref": "#/entities/TrainerProgressNote" },
+      "description": "Antrenörlerin üye ilerleme ve ölçüm notları."
+    },
+    "/trainingAppointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/TrainingAppointment" },
+      "description": "Antrenörlerin yönettiği birebir antrenman randevuları."
+    },
+    "/adminBackups/{backupId}": {
+      "schema": { "$ref": "#/entities/AdminBackup" },
+      "description": "Yönetici panelinden alınan veri yedekleme kayıtları."
+    },
+    "/adminAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Yönetici işlemlerinin değişmez denetim kaydı günlüğü."
+    },
+    "/monthlyChallenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/MonthlyChallenge" },
+      "description": "Aylık salon içi meydan okumalar ve katılımcı rozeti hedefleri."
+    },
+    "/monthlyChallenges/{challengeId}/participants/{userId}": {
+      "schema": { "$ref": "#/entities/ChallengeParticipant" },
+      "description": "Aylık meydan okumaya katılan üyelerin ilerleme, rozet ve destek kayıtları."
+    },
+    "/monthlyChallenges/{challengeId}/participants/{userId}/cheers/{senderId}": {
+      "schema": { "$ref": "#/entities/ChallengeCheer" },
+      "description": "Mikro topluluk katılımcılarına gönderilen tekil destek/alkış kayıtları."
     }
   }
 }

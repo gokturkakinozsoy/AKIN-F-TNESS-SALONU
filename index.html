@@ -2,14 +2,91 @@
 <html lang="tr" class="scroll-smooth">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Akın Fitness Salonu — Üyelik, Kayıt ve Akıllı Rehber</title>
     <meta name="description" content="Kayıt olmadan önce salonumuzu tanı, hedeflerine en uygun spor aletlerini keşfet ve sana özel antrenman rotanı oluştur." />
+    <meta name="robots" content="index, follow" />
+    <meta name="theme-color" content="#121416" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Akın Fitness" />
+
+    <link rel="canonical" href="https://akinfitness.com/" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+
+    <meta property="og:site_name" content="Akın Fitness Salonu" />
+    <meta property="og:locale" content="tr_TR" />
     <meta property="og:title" content="Akın Fitness Salonu — Üyelik, Kayıt ve Akıllı Rehber" />
     <meta property="og:description" content="Kayıt olmadan önce salonumuzu tanı, hedeflerine en uygun spor aletlerini keşfet ve sana özel antrenman rotanı oluştur." />
     <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://akinfitness.com/" />
+    <meta property="og:image" content="/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Akın Fitness Salonu — Akıllı Alet Rehberi, QR Üyelik ve AI Antrenman Planı" />
+
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='20' fill='%23121416'/><text x='50' y='68' font-size='60' text-anchor='middle' fill='%2300ff66' font-family='sans-serif' font-weight='bold'>A</text></svg>" />
+    <meta name="twitter:title" content="Akın Fitness Salonu — Üyelik, Kayıt ve Akıllı Rehber" />
+    <meta name="twitter:description" content="Kayıt olmadan önce salonumuzu tanı, hedeflerine en uygun spor aletlerini keşfet ve sana özel antrenman rotanı oluştur." />
+    <meta name="twitter:image" content="/og-image.png" />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "ExerciseGym",
+        "name": "Akın Fitness Salonu",
+        "description": "Akıllı ekipman rehberi, yapay zekâ destekli antrenman planı, beslenme takibi ve QR üyelik sistemi sunan modern spor salonu.",
+        "url": "https://akinfitness.com/",
+        "image": "/og-image.png",
+        "priceRange": "₺₺",
+        "address": {
+          "@type": "PostalAddress",
+          "addressCountry": "TR",
+          "addressLocality": "İstanbul"
+        },
+        "openingHoursSpecification": [
+          {
+            "@type": "OpeningHoursSpecification",
+            "dayOfWeek": [
+              "Monday",
+              "Tuesday",
+              "Wednesday",
+              "Thursday",
+              "Friday",
+              "Saturday"
+            ],
+            "opens": "07:00",
+            "closes": "23:00"
+          },
+          {
+            "@type": "OpeningHoursSpecification",
+            "dayOfWeek": ["Sunday"],
+            "opens": "09:00",
+            "closes": "21:00"
+          }
+        ],
+        "amenityFeature": [
+          {
+            "@type": "LocationFeatureSpecification",
+            "name": "Akıllı Alet Video Rehberi",
+            "value": true
+          },
+          {
+            "@type": "LocationFeatureSpecification",
+            "name": "QR Kod ile Hızlı Giriş",
+            "value": true
+          },
+          {
+            "@type": "LocationFeatureSpecification",
+            "name": "Beslenme ve Kalori Takibi",
+            "value": true
+          }
+        ]
+      }
+    </script>
+
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -19,4 +96,3 @@
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

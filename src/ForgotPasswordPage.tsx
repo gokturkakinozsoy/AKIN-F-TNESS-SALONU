@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { sendPasswordResetEmail } from 'firebase/auth';
+import { useTranslation } from 'react-i18next';
 import { auth } from './firebase';
 
 interface ForgotPasswordPageProps {
@@ -7,6 +8,7 @@ interface ForgotPasswordPageProps {
 }
 
 export default function ForgotPasswordPage({ onBackToLogin }: ForgotPasswordPageProps) {
+  const { t } = useTranslation();
   const [email, setEmail] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -21,7 +23,7 @@ export default function ForgotPasswordPage({ onBackToLogin }: ForgotPasswordPage
     } catch {
       // Her durumda aynı mesaj gösterilir
     } finally {
-      setStatusMessage('Bu adres kayıtlıysa şifre sıfırlama bağlantısı gönderdik.');
+      setStatusMessage(t('auth.resetSentStatus'));
       setIsSubmitting(false);
     }
   };
@@ -40,7 +42,7 @@ export default function ForgotPasswordPage({ onBackToLogin }: ForgotPasswordPage
             onClick={onBackToLogin}
             className="font-display text-2xl font-bold tracking-wide text-[#e2e8f0] whitespace-nowrap shrink-0 cursor-pointer"
           >
-            AKIN FİTNESS SALONU
+            {t('brand.name')}
           </button>
 
           <button
@@ -48,7 +50,7 @@ export default function ForgotPasswordPage({ onBackToLogin }: ForgotPasswordPage
             onClick={onBackToLogin}
             className="text-sm font-medium text-[#94a3b8] hover:text-[#00ff66] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            Girişe dön
+            {t('auth.backToLogin')}
           </button>
         </div>
       </header>
@@ -57,13 +59,13 @@ export default function ForgotPasswordPage({ onBackToLogin }: ForgotPasswordPage
         <div className="w-full max-w-md bg-[#1a1d20] border border-white/[0.08] rounded-xl p-7 sm:p-8">
           <div className="mb-6">
             <p className="text-xs font-medium text-[#00ff66] mb-1.5">
-              Akın Fitness Salonu Üyelik
+              {t('auth.eyebrow')}
             </p>
             <h1 className="font-display text-3xl font-bold text-[#e2e8f0] tracking-wide">
-              Şifremi unuttum
+              {t('auth.forgotTitle')}
             </h1>
             <p className="text-sm text-[#94a3b8] mt-1">
-              Şifre sıfırlama bağlantısı almak için e-posta adresinizi girin.
+              {t('auth.forgotSubtitle')}
             </p>
           </div>
 
@@ -73,7 +75,7 @@ export default function ForgotPasswordPage({ onBackToLogin }: ForgotPasswordPage
                 htmlFor="forgot-email"
                 className="block text-xs font-medium text-[#e2e8f0] mb-2"
               >
-                E-posta
+                {t('auth.email')}
               </label>
               <input
                 id="forgot-email"
@@ -81,7 +83,7 @@ export default function ForgotPasswordPage({ onBackToLogin }: ForgotPasswordPage
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="ornek@eposta.com"
+                placeholder={t('auth.emailPlaceholder')}
                 className="w-full px-4 py-3 rounded-lg bg-[#121416] border border-white/[0.1] text-[#e2e8f0] placeholder-[#94a3b8]/50 text-sm focus:outline-none focus:border-[#00ff66]"
               />
             </div>
@@ -97,7 +99,7 @@ export default function ForgotPasswordPage({ onBackToLogin }: ForgotPasswordPage
               disabled={isSubmitting}
               className="w-full py-3.5 px-6 bg-[#00ff66] text-[#121416] font-semibold text-sm rounded-lg hover:bg-[#10b981] transition-colors cursor-pointer disabled:opacity-60"
             >
-              {isSubmitting ? 'Gönderiliyor...' : 'Sıfırlama Bağlantısı Gönder'}
+              {isSubmitting ? t('auth.sendingReset') : t('auth.sendResetBtn')}
             </button>
           </form>
 
@@ -107,14 +109,14 @@ export default function ForgotPasswordPage({ onBackToLogin }: ForgotPasswordPage
               onClick={handleBackClick}
               className="font-semibold text-[#00ff66] hover:underline"
             >
-              Girişe dön
+              {t('auth.backToLogin')}
             </a>
           </div>
         </div>
       </main>
 
       <footer className="py-6 border-t border-white/[0.08] text-center text-xs text-[#94a3b8]">
-        © 2026 Akın Fitness Salonu. Tüm hakları saklıdır.
+        {t('footer.copyright')}
       </footer>
     </div>
   );

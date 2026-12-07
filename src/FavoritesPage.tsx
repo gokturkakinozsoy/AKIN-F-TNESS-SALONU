@@ -1,15 +1,26 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import type { User } from 'firebase/auth';
+import { useNavigate } from 'react-router-dom';
 import {
   collection,
   deleteDoc,
   doc,
-  onSnapshot,
   query,
   where,
 } from 'firebase/firestore';
-import { ArrowRight, Trash2, Bookmark } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { ArrowRight, Trash2, Bookmark, Play } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { db } from './firebase';
+import { useAuth } from './contexts/AuthContext';
+import { EQUIPMENT_LIST } from './data/equipment';
+import { getLocalizedEquipmentItem } from './data/equipmentLocalized';
+import type { EquipmentItem } from './types/fitness';
+import EquipmentVideoGuideModal from './components/equipment/EquipmentVideoGuideModal';
+import {
+  EmptyStateCard,
+  LoadingSkeleton,
+} from './components/common/StateFeedback';
+import { useFirestoreCollectionQuery } from './hooks/useFirestoreSubscriptionQuery';
 
 export interface FavoriteEquipmentDoc {
   userId: string;
@@ -21,57 +32,44 @@ export interface FavoriteEquipmentDoc {
   duration: string;
 }
 
-interface FavoritesPageProps {
-  user: User;
-  onGoHome: () => void;
-  onSelectEquipmentInGuide?: (equipmentId: string) => void;
+export default function FavoritesPage() {
+  const { currentUser } = useAuth();
+  if (!currentUser) return null;
+  return <FavoritesContent user={currentUser} />;
 }
 
-export default function FavoritesPage({
-  user,
-  onGoHome,
-  onSelectEquipmentInGuide,
-}: FavoritesPageProps) {
-  const [favorites, setFavorites] = useState<FavoriteEquipmentDoc[]>([]);
-  const [loading, setLoading] = useState(true);
+function FavoritesContent({ user }: { user: User }) {
+  const { t, i18n } = useTranslation();
+  const navigate = useNavigate();
+  const { setActiveEquipment } = useAuth();
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState('');
+  const [guideEquipment, setGuideEquipment] = useState<EquipmentItem | null>(null);
 
-  const displayName = user.displayName || user.email?.split('@')[0] || 'Üye';
+  const displayName = user.displayName || user.email?.split('@')[0] || t('common.member');
 
-  useEffect(() => {
-    const favPath = `users/${user.uid}/favorites`;
-    const q = query(
-      collection(db, favPath),
-      where('userId', '==', user.uid)
-    );
+  const favPath = `users/${user.uid}/favorites`;
 
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const list: FavoriteEquipmentDoc[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as FavoriteEquipmentDoc;
-          list.push(data);
-        });
-        setFavorites(list);
-        setLoading(false);
-      },
-      (error) => {
-        setLoading(false);
-        handleFirestoreError(error, OperationType.LIST, favPath);
-      }
-    );
-
-    return () => unsubscribe();
-  }, [user.uid]);
+  const { data: favorites = [], isLoading: loading } =
+    useFirestoreCollectionQuery<FavoriteEquipmentDoc>({
+      queryKey: ['memberFavoritesList', user.uid],
+      firestorePath: favPath,
+      enabled: Boolean(user.uid),
+      initialData: [],
+      buildQuery: () =>
+        query(collection(db, favPath), where('userId', '==', user.uid)),
+      mapSnapshot: (snapshot) =>
+        snapshot.docs.map((docSnap) => docSnap.data() as FavoriteEquipmentDoc),
+    });
 
   const handleRemoveFavorite = async (equipmentId: string) => {
-    const docPath = `users/${user.uid}/favorites/${equipmentId}`;
+    setActionError('');
     setRemovingId(equipmentId);
     try {
       await deleteDoc(doc(db, 'users', user.uid, 'favorites', equipmentId));
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, docPath);
+      console.error('Favorite delete error:', error);
+      setActionError(t('favorites.removeError'));
     } finally {
       setRemovingId(null);
     }
@@ -83,102 +81,150 @@ export default function FavoritesPage({
         <div className="mb-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-white/[0.08] pb-6">
           <div>
             <p className="text-xs font-medium text-[#00ff66] mb-1.5">
-              Kişisel Antrenman Listesi · {displayName}
+              {t('favorites.eyebrow', { name: displayName })}
             </p>
             <h1 className="font-display text-3xl sm:text-4xl font-bold text-[#e2e8f0] tracking-wide">
-              Favorilerim
+              {t('favorites.title')}
             </h1>
             <p className="text-sm text-[#94a3b8] mt-1">
-              Firestore veritabanında hesabına bağlı olarak kaydedilen favori spor aletlerin ve istasyonların.
+              {t('favorites.subtitle')}
             </p>
           </div>
           <button
             type="button"
-            onClick={onGoHome}
+            onClick={() => navigate('/')}
             className="px-4 py-2.5 text-xs font-semibold bg-[#1a1d20] text-[#e2e8f0] border border-white/[0.1] rounded-lg hover:border-[#00ff66] transition-colors cursor-pointer whitespace-nowrap self-start sm:self-auto"
           >
-            Ana Sayfaya Dön
+            {t('common.backHome')}
           </button>
         </div>
 
+        {actionError && (
+          <div
+            className="mb-6 p-3.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300"
+            role="alert"
+          >
+            {actionError}
+          </div>
+        )}
+
         {loading ? (
-          <div className="bg-[#1a1d20] border border-white/[0.08] rounded-xl p-10 text-center text-sm text-[#94a3b8]">
-            Favori ekipmanların yükleniyor...
-          </div>
+          <LoadingSkeleton
+            variant="cards"
+            count={4}
+            label={t('favorites.loading')}
+          />
         ) : favorites.length === 0 ? (
-          <div className="bg-[#1a1d20] border border-white/[0.08] rounded-xl p-10 text-center max-w-lg mx-auto space-y-4">
-            <div className="w-11 h-11 rounded-full bg-[#00ff66]/10 text-[#00ff66] flex items-center justify-center mx-auto">
-              <Bookmark className="w-5 h-5" />
-            </div>
-            <h2 className="text-lg font-semibold text-[#e2e8f0]">
-              Henüz Favori Alet Eklenmedi
-            </h2>
-            <p className="text-sm text-[#94a3b8] leading-relaxed">
-              Ana sayfadaki &ldquo;Hedefini Seç, Kullanacağın Aletleri Hemen İncele&rdquo; bölümünden beğendiğin istasyonları favorilerine ekleyerek kendi antrenman listeni oluşturabilirsin.
-            </p>
-            <div className="pt-2">
-              <button
-                type="button"
-                onClick={onGoHome}
-                className="px-5 py-2.5 bg-[#00ff66] text-[#121416] text-xs font-semibold rounded-lg hover:bg-[#10b981] transition-colors cursor-pointer"
-              >
-                Alet Rehberine Git ve Keşfet
-              </button>
-            </div>
-          </div>
+          <EmptyStateCard
+            icon={Bookmark}
+            title={t('favorites.emptyTitle')}
+            description={t('favorites.emptyDesc')}
+            actionLabel={t('favorites.emptyAction')}
+            onAction={() => navigate('/')}
+            className="max-w-lg mx-auto"
+          />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {favorites.map((item) => (
-              <div
-                key={item.equipmentId}
-                className="bg-[#1a1d20] border border-white/[0.08] rounded-xl p-6 flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-3 mb-2">
-                    <div className="text-xs text-[#00ff66] font-medium">
-                      {item.zone} · <span className="tabular-nums">{item.sets}</span>
+            {favorites.map((item) => {
+              const matchedGuide = EQUIPMENT_LIST.find(
+                (eq) => eq.id === item.equipmentId
+              );
+              const displayGuide = matchedGuide
+                ? getLocalizedEquipmentItem(matchedGuide, i18n.language)
+                : null;
+              return (
+                <div
+                  key={item.equipmentId}
+                  className="bg-[#1a1d20] border border-white/[0.08] rounded-xl p-6 flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-3 mb-2">
+                      <div className="text-xs text-[#00ff66] font-medium">
+                        {displayGuide?.zone || item.zone} ·{' '}
+                        <span className="tabular-nums">
+                          {displayGuide?.sets || item.sets}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={removingId === item.equipmentId}
+                        onClick={() => handleRemoveFavorite(item.equipmentId)}
+                        className="text-xs text-[#94a3b8] hover:text-amber-400 transition-colors inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        title={t('favorites.removeTitle')}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{t('common.remove')}</span>
+                      </button>
                     </div>
+                    <h2 className="text-lg font-semibold text-[#e2e8f0] mb-1.5">
+                      {displayGuide?.name || item.name}
+                    </h2>
+                    <p className="text-sm text-[#94a3b8]">
+                      {t('favorites.targetMuscle')}:{' '}
+                      <span className="text-[#e2e8f0]">
+                        {displayGuide?.targetMuscle || item.targetMuscle}
+                      </span>{' '}
+                      · {t('favorites.duration')}:{' '}
+                      <span className="text-[#e2e8f0] tabular-nums">
+                        {displayGuide?.duration || item.duration}
+                      </span>
+                    </p>
+                  </div>
+                  <div className="mt-6 pt-4 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3 text-xs text-[#94a3b8]">
+                    {matchedGuide ? (
+                      <button
+                        type="button"
+                        onClick={() => setGuideEquipment(matchedGuide)}
+                        className="px-3 py-1.5 rounded-lg bg-[#00ff66]/15 border border-[#00ff66]/40 text-[#00ff66] font-semibold hover:bg-[#00ff66] hover:text-[#121416] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        <span>{t('favorites.videoGuideBtn')}</span>
+                      </button>
+                    ) : (
+                      <span>{t('favorites.savedStation')}</span>
+                    )}
                     <button
                       type="button"
-                      disabled={removingId === item.equipmentId}
-                      onClick={() => handleRemoveFavorite(item.equipmentId)}
-                      className="text-xs text-[#94a3b8] hover:text-amber-400 transition-colors inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                      title="Favorilerden Çıkar"
+                      onClick={() => {
+                        if (matchedGuide) {
+                          setActiveEquipment(matchedGuide);
+                        }
+                        navigate('/');
+                        setTimeout(() => {
+                          document
+                            .getElementById('alet-rehberi')
+                            ?.scrollIntoView({ behavior: 'smooth' });
+                        }, 50);
+                      }}
+                      className="text-[#00ff66] font-semibold hover:underline inline-flex items-center gap-1 cursor-pointer"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Kaldır</span>
+                      <span>{t('favorites.viewInGuide')}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <h2 className="text-lg font-semibold text-[#e2e8f0] mb-1.5">
-                    {item.name}
-                  </h2>
-                  <p className="text-sm text-[#94a3b8]">
-                    Hedef Kas Grubu: <span className="text-[#e2e8f0]">{item.targetMuscle}</span> · Süre:{' '}
-                    <span className="text-[#e2e8f0] tabular-nums">{item.duration}</span>
-                  </p>
                 </div>
-                <div className="mt-6 pt-4 border-t border-white/[0.06] flex items-center justify-between text-xs text-[#94a3b8]">
-                  <span>Hesabına Kayıtlı İstasyon</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (onSelectEquipmentInGuide) {
-                        onSelectEquipmentInGuide(item.equipmentId);
-                      } else {
-                        onGoHome();
-                      }
-                    }}
-                    className="text-[#00ff66] font-semibold hover:underline inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>Rehberde İncele</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
+
+      <EquipmentVideoGuideModal
+        equipment={guideEquipment}
+        isFavorite={
+          guideEquipment
+            ? favorites.some((f) => f.equipmentId === guideEquipment.id)
+            : false
+        }
+        togglingFav={
+          guideEquipment ? removingId === guideEquipment.id : false
+        }
+        onToggleFavorite={(eq) => {
+          void handleRemoveFavorite(eq.id);
+          setGuideEquipment(null);
+        }}
+        onClose={() => setGuideEquipment(null)}
+      />
     </section>
   );
 }

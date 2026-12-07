@@ -16,19 +16,62 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    // Yardımcı Fonksiyon: Doğrulanmış proje sahibi e-postasını yönetici olarak tanır (e-posta sahteciliğine karşı email_verified zorunludur).
+    function isBootstrappedAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'akinozsoy33@gmail.com';
+    }
+
     // Yardımcı Fonksiyon: Kullanıcının "yonetici" rolüne sahip olup olmadığını kontrol eder.
     function isAdmin() {
       return isSignedIn() && (
+        isBootstrappedAdmin() ||
+        request.auth.token.admin == true ||
+        request.auth.token.role == 'yonetici' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        (request.auth.token.email == "akinozsoy33@gmail.com" && request.auth.token.email_verified == true) ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.rol == 'yonetici')
+        (exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.rol == 'yonetici')
       );
+    }
+
+    // Yardımcı Fonksiyon: Kullanıcının "antrenor" rolüne sahip olup olmadığını kontrol eder.
+    function isTrainer() {
+      return isSignedIn() && (
+        request.auth.token.role == 'antrenor' ||
+        (exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.rol == 'antrenor') ||
+        (!exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.rol == 'antrenor')
+      );
+    }
+
+    // Yardımcı Fonksiyon: Hedef kullanıcının antrenör rolüne sahip olduğunu doğrular.
+    function isTargetUserTrainer(trainerId) {
+      return (exists(/databases/$(database)/documents/userRoles/$(trainerId)) &&
+              get(/databases/$(database)/documents/userRoles/$(trainerId)).data.rol == 'antrenor') ||
+             (!exists(/databases/$(database)/documents/userRoles/$(trainerId)) &&
+              exists(/databases/$(database)/documents/users/$(trainerId)) &&
+              get(/databases/$(database)/documents/users/$(trainerId)).data.rol == 'antrenor');
+    }
+
+    // Yardımcı Fonksiyon: Antrenörün ilgili üyeye aktif olarak atanıp atanmadığını doğrular (Master Gate).
+    function isAssignedTrainerFor(memberId) {
+      return isTrainer()
+        && exists(/databases/$(database)/documents/trainerAssignments/$(memberId))
+        && get(/databases/$(database)/documents/trainerAssignments/$(memberId)).data.trainerId == request.auth.uid
+        && get(/databases/$(database)/documents/trainerAssignments/$(memberId)).data.status == 'aktif';
     }
 
     // Yardımcı Fonksiyon: Belge kimliğinin (ID) geçerli formatta ve uzunlukta olduğunu doğrular.
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Yardımcı Fonksiyon: Günlük kota doküman kimliğinin YYYY-AA-GG biçiminde olduğunu doğrular.
+    function isValidDateId(dateStr) {
+      return dateStr is string && dateStr.size() == 10 && dateStr.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
     // Yardımcı Fonksiyon: Gelen yeni veriyi döndürür.
@@ -41,9 +84,22 @@ service cloud.firestore {
       return resource.data;
     }
 
-    // Yardımcı Fonksiyon: Antrenman durumunun geçerli değerlerden biri olduğunu doğrular.
+    // Yardımcı Fonksiyon: Mevcut beğeni sayısını güvenli biçimde döndürür.
+    function currentLikesCount(data) {
+      return 'likesCount' in data && data.likesCount is number ? data.likesCount : 0;
+    }
+
+    function currentRatingSum(data) {
+      return 'ratingSum' in data && data.ratingSum is number ? data.ratingSum : 0;
+    }
+
+    function currentRatingCount(data) {
+      return 'ratingCount' in data && data.ratingCount is number ? data.ratingCount : 0;
+    }
+
+    // Yardımcı Fonksiyon: Antrenman/randevu durumunun geçerli değerlerden biri olduğunu doğrular.
     function isValidContentStatus(status) {
-      return status is string && status in ['taslak', 'onay bekliyor', 'yayında', 'yayinda', 'reddedildi'];
+      return status is string && status in ['taslak', 'onay bekliyor', 'yayında', 'yayinda', 'reddedildi', 'iptal edildi'];
     }
 
     // Yardımcı Fonksiyon: Durumun yalnızca normal kullanıcı tarafından atanabilecek ("taslak" veya "onay bekliyor") bir değer olduğunu kontrol eder.
@@ -51,23 +107,54 @@ service cloud.firestore {
       return status is string && status in ['taslak', 'onay bekliyor'];
     }
 
-    // Yardımcı Fonksiyon: Durumun yalnızca yönetici tarafından atanabilecek ("yayında" veya "reddedildi") bir değer olduğunu kontrol eder.
+    // Yardımcı Fonksiyon: Durumun yalnızca yönetici tarafından atanabilecek ("yayında", "reddedildi" veya "iptal edildi") bir değer olduğunu kontrol eder.
     function isAdminDecisionStatus(status) {
-      return status is string && status in ['yayında', 'yayinda', 'reddedildi'];
+      return status is string && status in ['yayında', 'yayinda', 'reddedildi', 'iptal edildi'];
     }
 
-    // Şema Doğrulama: Kullanıcı Profili (users koleksiyonu)
+    // Yardımcı Fonksiyon: Ekipman listesinin sınırlarını ve uç elemanlarını doğrular.
+    function isValidEquipmentList(equipments) {
+      return equipments is list
+        && equipments.size() >= 2
+        && equipments.size() <= 20
+        && equipments[0] is string && equipments[0].size() >= 1 && equipments[0].size() <= 100
+        && equipments[equipments.size() - 1] is string && equipments[equipments.size() - 1].size() >= 1 && equipments[equipments.size() - 1].size() <= 100;
+    }
+
+    // Yardımcı Fonksiyon: Uygulama adımları listesinin sınırlarını ve uç elemanlarını doğrular.
+    function isValidStepList(steps) {
+      return steps is list
+        && steps.size() >= 2
+        && steps.size() <= 25
+        && steps[0] is string && steps[0].size() >= 1 && steps[0].size() <= 300
+        && steps[steps.size() - 1] is string && steps[steps.size() - 1].size() >= 1 && steps[steps.size() - 1].size() <= 300;
+    }
+
+    // Şema Doğrulama: Kullanıcı Rolü (/userRoles/{userId})
+    function isValidUserRoleDoc(data, userId) {
+      return data.keys().hasAll(['userId', 'rol', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'rol', 'updatedBy', 'updatedAt'])
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.rol is string && data.rol in ['kullanici', 'antrenor', 'yonetici']
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128))
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Kullanıcı Profili (users koleksiyonu - rol bilgisi /userRoles koleksiyonunda tutulur)
     function isValidUserProfile(data, userId) {
-      return data.keys().hasAll(['userId', 'displayName', 'rol', 'goal', 'level', 'heightCm', 'weightKg', 'weeklyDays', 'updatedAt'])
-        && data.keys().hasOnly(['userId', 'displayName', 'rol', 'goal', 'level', 'heightCm', 'weightKg', 'weeklyDays', 'updatedAt'])
-        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+      return data.keys().hasAll(['userId', 'displayName', 'goal', 'level', 'heightCm', 'weightKg', 'weeklyDays', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'displayName', 'rol', 'goal', 'level', 'heightCm', 'weightKg', 'weeklyDays', 'kvkkConsent', 'kvkkConsentAt', 'createdAt', 'updatedAt'])
+        && data.userId is string && data.userId == userId
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
-        && data.rol is string && data.rol in ['kullanici', 'yonetici']
+        && (!('rol' in data) || (data.rol is string && data.rol in ['kullanici', 'antrenor', 'yonetici']))
         && data.goal is string && data.goal in ['baslangic', 'kilo-verme', 'kas-gelistirme', 'form-koruma']
         && data.level is string && data.level in ['Başlangıç', 'Orta', 'İleri']
         && data.heightCm is number && data.heightCm >= 0 && data.heightCm <= 300
         && data.weightKg is number && data.weightKg >= 0 && data.weightKg <= 400
         && data.weeklyDays is number && data.weeklyDays >= 1 && data.weeklyDays <= 7
+        && (!('kvkkConsent' in data) || data.kvkkConsent is bool)
+        && (!('kvkkConsentAt' in data) || data.kvkkConsentAt is timestamp)
+        && (!('createdAt' in data) || data.createdAt is timestamp)
         && data.updatedAt == request.time;
     }
 
@@ -85,19 +172,61 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
-    // Şema Doğrulama: Ön Kayıt / Randevu (appointments alt koleksiyonu)
+    // Şema Doğrulama: Günlük Yapay Zekâ Kullanım Kotası (aiUsage alt koleksiyonu)
+    function isValidAiUsage(data, userId, dateStr) {
+      return data.keys().hasAll(['userId', 'date', 'count', 'windowStart', 'windowCount', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'date', 'count', 'windowStart', 'windowCount', 'updatedAt'])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && data.date is string && data.date == dateStr && isValidDateId(data.date)
+        && data.count is int && data.count >= 1 && data.count <= 20
+        && data.windowStart is timestamp
+        && data.windowCount is int && data.windowCount >= 1 && data.windowCount <= 5
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Üye Ön Kayıt / Randevu (appointments alt koleksiyonu)
     function isValidAppointment(data, userId) {
       return data.keys().hasAll(['userId', 'fullName', 'phone', 'email', 'goal', 'level', 'preferredTime', 'status', 'createdAt'])
-        && data.keys().hasOnly(['userId', 'fullName', 'phone', 'email', 'goal', 'level', 'preferredTime', 'status', 'createdAt'])
-        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && data.keys().hasOnly(['userId', 'fullName', 'phone', 'email', 'goal', 'level', 'preferredTime', 'appointmentDate', 'appointmentSlot', 'timezone', 'slotId', 'rescheduledFrom', 'cancelReason', 'status', 'reviewedBy', 'reviewedAt', 'createdAt'])
+        && data.userId is string && data.userId == userId
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
         && data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 30
         && data.email is string && data.email.size() <= 120
         && data.goal is string && data.goal in ['baslangic', 'kilo-verme', 'kas-gelistirme', 'form-koruma']
         && data.level is string && data.level in ['Başlangıç', 'Orta', 'İleri']
-        && data.preferredTime is string && data.preferredTime.size() >= 1 && data.preferredTime.size() <= 60
+        && data.preferredTime is string && data.preferredTime.size() >= 1 && data.preferredTime.size() <= 100
+        && (!('appointmentDate' in data) || isValidDateId(data.appointmentDate))
+        && (!('appointmentSlot' in data) || (data.appointmentSlot is string && data.appointmentSlot.size() == 5 && data.appointmentSlot.matches('^[0-9]{2}:[0-9]{2}$')))
+        && (!('timezone' in data) || (data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 40))
+        && (!('slotId' in data) || (data.slotId is string && data.slotId.size() <= 160))
+        && (!('rescheduledFrom' in data) || (data.rescheduledFrom is string && data.rescheduledFrom.size() <= 100))
+        && (!('cancelReason' in data) || (data.cancelReason is string && data.cancelReason.size() <= 240))
         && isValidContentStatus(data.status)
-        && data.createdAt == request.time;
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() >= 1 && data.reviewedBy.size() <= 100))
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && data.createdAt is timestamp;
+    }
+
+    // Şema Doğrulama: Misafir Ön Kayıt / Randevu (publicAppointments koleksiyonu)
+    function isValidPublicAppointment(data) {
+      return data.keys().hasAll(['fullName', 'phone', 'email', 'goal', 'level', 'preferredTime', 'status', 'createdAt'])
+        && data.keys().hasOnly(['fullName', 'phone', 'email', 'goal', 'level', 'preferredTime', 'appointmentDate', 'appointmentSlot', 'timezone', 'slotId', 'rescheduledFrom', 'cancelReason', 'status', 'reviewedBy', 'reviewedAt', 'createdAt'])
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 30
+        && data.email is string && data.email.size() <= 120
+        && data.goal is string && data.goal in ['baslangic', 'kilo-verme', 'kas-gelistirme', 'form-koruma']
+        && data.level is string && data.level in ['Başlangıç', 'Orta', 'İleri']
+        && data.preferredTime is string && data.preferredTime.size() >= 1 && data.preferredTime.size() <= 100
+        && (!('appointmentDate' in data) || isValidDateId(data.appointmentDate))
+        && (!('appointmentSlot' in data) || (data.appointmentSlot is string && data.appointmentSlot.size() == 5 && data.appointmentSlot.matches('^[0-9]{2}:[0-9]{2}$')))
+        && (!('timezone' in data) || (data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 40))
+        && (!('slotId' in data) || (data.slotId is string && data.slotId.size() <= 160))
+        && (!('rescheduledFrom' in data) || (data.rescheduledFrom is string && data.rescheduledFrom.size() <= 100))
+        && (!('cancelReason' in data) || (data.cancelReason is string && data.cancelReason.size() <= 240))
+        && isValidContentStatus(data.status)
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() >= 1 && data.reviewedBy.size() <= 100))
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && data.createdAt is timestamp;
     }
 
     // Şema Doğrulama: Antrenman Planı (workoutPlans koleksiyonu)
@@ -112,26 +241,233 @@ service cloud.firestore {
         && data.equipmentSummary is string && data.equipmentSummary.size() >= 2 && data.equipmentSummary.size() <= 400
         && data.notes is string && data.notes.size() <= 500
         && isValidContentStatus(data.status)
+        && data.createdAt is timestamp
         && data.updatedAt == request.time;
     }
 
     // Şema Doğrulama: Paylaşılan Antrenmanlar (sharedRoutines koleksiyonu)
     function isValidSharedRoutine(data) {
       return data.keys().hasAll(['userId', 'authorName', 'title', 'durationMin', 'targetDays', 'category', 'equipments', 'steps', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['userId', 'authorName', 'title', 'durationMin', 'targetDays', 'category', 'equipments', 'steps', 'status', 'rejectionReason', 'likesCount', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'authorName', 'title', 'durationMin', 'targetDays', 'category', 'goal', 'equipments', 'steps', 'status', 'rejectionReason', 'likesCount', 'ratingSum', 'ratingCount', 'reviewedBy', 'reviewedAt', 'weekNumber', 'createdAt', 'updatedAt'])
         && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
         && data.durationMin is number && data.durationMin >= 1 && data.durationMin <= 600
         && data.targetDays is number && data.targetDays >= 1 && data.targetDays <= 30
         && data.category is string && data.category in ['Isınma', 'Kardiyo', 'Kuvvet', 'Esneklik']
-        && data.equipments is list && data.equipments.size() >= 2 && data.equipments.size() <= 30 && data.equipments[0] is string && data.equipments[0].size() <= 100
-        && data.steps is list && data.steps.size() >= 2 && data.steps.size() <= 30 && data.steps[0] is string && data.steps[0].size() <= 300
+        && (!('goal' in data) || (data.goal is string && data.goal in ['baslangic', 'kilo-verme', 'kas-gelistirme', 'form-koruma']))
+        && isValidEquipmentList(data.equipments)
+        && isValidStepList(data.steps)
         && isValidContentStatus(data.status)
         && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 400))
-        && (!('likesCount' in data) || (data.likesCount is number && data.likesCount >= 0 && data.likesCount <= 1000000))
+        && (!('likesCount' in data) || (data.likesCount is int && data.likesCount >= 0 && data.likesCount <= 1000000))
+        && (!('ratingSum' in data) || (data.ratingSum is int && data.ratingSum >= 0 && data.ratingSum <= 5000000))
+        && (!('ratingCount' in data) || (data.ratingCount is int && data.ratingCount >= 0 && data.ratingCount <= 1000000))
         && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() >= 1 && data.reviewedBy.size() <= 100))
         && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && (!('weekNumber' in data) || (data.weekNumber is int && data.weekNumber >= 1 && data.weekNumber <= 52))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Tamamlanan Antrenman İlerleme Kaydı (workoutLogs alt koleksiyonu)
+    function isValidWorkoutLog(data, userId) {
+      return data.keys().hasAll(['userId', 'routineTitle', 'category', 'completedSets', 'weightKg', 'durationMin', 'performedDate', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'routineId', 'routineTitle', 'category', 'muscleGroup', 'completedSets', 'weightKg', 'durationMin', 'performedDate', 'notes', 'createdAt'])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && (!('routineId' in data) || (data.routineId is string && data.routineId.size() <= 128))
+        && data.routineTitle is string && data.routineTitle.size() >= 1 && data.routineTitle.size() <= 120
+        && data.category is string && data.category in ['Isınma', 'Kardiyo', 'Kuvvet', 'Esneklik']
+        && (!('muscleGroup' in data) || (data.muscleGroup is string && data.muscleGroup in ['Göğüs', 'Sırt', 'Bacak', 'Omuz', 'Kol', 'Karın / Core', 'Kardiyo / Tüm Vücut']))
+        && data.completedSets is int && data.completedSets >= 1 && data.completedSets <= 100
+        && data.weightKg is number && data.weightKg >= 0 && data.weightKg <= 1000
+        && data.durationMin is int && data.durationMin >= 1 && data.durationMin <= 600
+        && data.performedDate is string && isValidDateId(data.performedDate)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.createdAt == request.time;
+    }
+
+    // Şema Doğrulama: Vücut Kilo ve Ölçüm Değişim Kaydı (weightLogs alt koleksiyonu)
+    function isValidWeightLog(data, userId) {
+      return data.keys().hasAll(['userId', 'weightKg', 'recordedDate', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'weightKg', 'bodyFatPct', 'waistCm', 'chestCm', 'armCm', 'recordedDate', 'notes', 'createdAt'])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && data.weightKg is number && data.weightKg >= 20 && data.weightKg <= 400
+        && (!('bodyFatPct' in data) || (data.bodyFatPct is number && data.bodyFatPct >= 3 && data.bodyFatPct <= 65))
+        && (!('waistCm' in data) || (data.waistCm is number && data.waistCm >= 40 && data.waistCm <= 220))
+        && (!('chestCm' in data) || (data.chestCm is number && data.chestCm >= 50 && data.chestCm <= 220))
+        && (!('armCm' in data) || (data.armCm is number && data.armCm >= 15 && data.armCm <= 80))
+        && data.recordedDate is string && isValidDateId(data.recordedDate)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 200))
+        && data.createdAt == request.time;
+    }
+
+    // Yardımcı Fonksiyon: Üyelik paketi kimliğini doğrular.
+    function isValidMembershipPackageId(packageId) {
+      return packageId is string && packageId in ['monthly', 'quarterly', 'semiannual', 'yearly'];
+    }
+
+    // Yardımcı Fonksiyon: Seçilen paketin yönetici tarafından belirlenen fiyat ve süresini doğrular.
+    function matchesConfiguredPackage(packageId, durationMonths, priceTry) {
+      return !exists(/databases/$(database)/documents/membershipPackages/$(packageId))
+        || (
+          get(/databases/$(database)/documents/membershipPackages/$(packageId)).data.isActive == true
+          && get(/databases/$(database)/documents/membershipPackages/$(packageId)).data.durationMonths == durationMonths
+          && get(/databases/$(database)/documents/membershipPackages/$(packageId)).data.priceTry == priceTry
+        );
+    }
+
+    // Şema Doğrulama: Üyelik Paketi (/membershipPackages/{packageId})
+    function isValidMembershipPackage(data, packageId) {
+      return data.keys().hasAll(['packageId', 'name', 'durationMonths', 'priceTry', 'description', 'features', 'isActive', 'updatedAt'])
+        && data.keys().hasOnly(['packageId', 'name', 'durationMonths', 'priceTry', 'description', 'features', 'isActive', 'updatedBy', 'updatedAt'])
+        && data.packageId is string && data.packageId == packageId && isValidMembershipPackageId(data.packageId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.durationMonths is int && data.durationMonths in [1, 3, 6, 12]
+        && data.priceTry is number && data.priceTry >= 1 && data.priceTry <= 500000
+        && data.description is string && data.description.size() <= 240
+        && data.features is list && data.features.size() >= 1 && data.features.size() <= 10
+        && data.features[0] is string && data.features[0].size() >= 1 && data.features[0].size() <= 100
+        && data.features[data.features.size() - 1] is string && data.features[data.features.size() - 1].size() >= 1 && data.features[data.features.size() - 1].size() <= 100
+        && data.isActive is bool
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 100))
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Kullanıcı Üyeliği (/users/{userId}/memberships/{membershipId})
+    function isValidMembership(data, userId) {
+      return data.keys().hasAll(['userId', 'memberName', 'packageId', 'packageName', 'durationMonths', 'priceTry', 'startDate', 'endDate', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'memberName', 'packageId', 'packageName', 'durationMonths', 'priceTry', 'startDate', 'endDate', 'status', 'frozenAt', 'freezeReason', 'reviewedBy', 'createdAt', 'updatedAt'])
+        && data.userId is string && data.userId == userId
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && isValidMembershipPackageId(data.packageId)
+        && data.packageName is string && data.packageName.size() >= 2 && data.packageName.size() <= 80
+        && data.durationMonths is int && data.durationMonths in [1, 3, 6, 12]
+        && data.priceTry is number && data.priceTry >= 1 && data.priceTry <= 500000
+        && data.startDate is string && isValidDateId(data.startDate)
+        && data.endDate is string && isValidDateId(data.endDate) && data.endDate >= data.startDate
+        && data.status is string && data.status in ['aktif', 'dondurulmuş', 'süresi dolmuş']
+        && (!('frozenAt' in data) || data.frozenAt == '' || isValidDateId(data.frozenAt))
+        && (!('freezeReason' in data) || (data.freezeReason is string && data.freezeReason.size() <= 200))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 100))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Ödeme Geçmişi (/users/{userId}/payments/{paymentId})
+    function isValidPayment(data, userId) {
+      return data.keys().hasAll(['userId', 'memberName', 'packageId', 'packageName', 'durationMonths', 'amountTry', 'paymentMethod', 'transactionType', 'periodStart', 'periodEnd', 'status', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'memberName', 'packageId', 'packageName', 'durationMonths', 'amountTry', 'paymentMethod', 'transactionType', 'periodStart', 'periodEnd', 'status', 'dueDate', 'paidDate', 'notes', 'paymentProvider', 'providerTransactionId', 'receiptNumber', 'cardLast4', 'cardBrand', 'createdAt', 'updatedAt'])
+        && data.userId is string && data.userId == userId
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && isValidMembershipPackageId(data.packageId)
+        && data.packageName is string && data.packageName.size() >= 2 && data.packageName.size() <= 80
+        && data.durationMonths is int && data.durationMonths in [1, 3, 6, 12]
+        && data.amountTry is number && data.amountTry >= 1 && data.amountTry <= 500000
+        && data.paymentMethod is string && data.paymentMethod in ['Kredi / Banka Kartı', 'Havale / EFT', 'Salon Veznesi']
+        && data.transactionType is string && data.transactionType in ['Yeni Üyelik', 'Üyelik Yenileme', 'Aidat Tahsilatı']
+        && data.periodStart is string && isValidDateId(data.periodStart)
+        && data.periodEnd is string && isValidDateId(data.periodEnd) && data.periodEnd >= data.periodStart
+        && data.status is string && data.status in ['ödendi', 'beklemede', 'gecikmiş']
+        && (!('dueDate' in data) || isValidDateId(data.dueDate))
+        && (!('paidDate' in data) || data.paidDate == '' || isValidDateId(data.paidDate))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 200))
+        && (!('paymentProvider' in data) || (data.paymentProvider is string && data.paymentProvider in ['stripe', 'iyzico', 'manual']))
+        && (!('providerTransactionId' in data) || (data.providerTransactionId is string && data.providerTransactionId.size() <= 128))
+        && (!('receiptNumber' in data) || (data.receiptNumber is string && data.receiptNumber.size() <= 64))
+        && (!('cardLast4' in data) || (data.cardLast4 is string && data.cardLast4.matches('^[0-9]{4}$')))
+        && (!('cardBrand' in data) || (data.cardBrand is string && data.cardBrand.size() <= 30))
+        && (!('updatedAt' in data) || data.updatedAt is timestamp)
+        && data.createdAt is timestamp;
+    }
+
+    // Şema Doğrulama: QR Kod Salona Giriş Kaydı (/users/{userId}/checkIns/{checkInId})
+    function isValidCheckIn(data, userId) {
+      return data.keys().hasAll(['userId', 'memberName', 'qrCode', 'checkInDate', 'checkInTime', 'entryMethod', 'membershipStatus', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'memberName', 'qrCode', 'checkInDate', 'checkInTime', 'checkOutTime', 'relatedClassTitle', 'entryMethod', 'membershipStatus', 'createdAt'])
+        && data.userId is string && data.userId == userId
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && data.qrCode is string && data.qrCode.size() >= 5 && data.qrCode.size() <= 150
+        && isValidDateId(data.checkInDate)
+        && data.checkInTime is string && data.checkInTime.size() == 5 && data.checkInTime.matches('^[0-9]{2}:[0-9]{2}$')
+        && (!('checkOutTime' in data) || data.checkOutTime == '' || (data.checkOutTime is string && data.checkOutTime.size() == 5 && data.checkOutTime.matches('^[0-9]{2}:[0-9]{2}$')))
+        && (!('relatedClassTitle' in data) || (data.relatedClassTitle is string && data.relatedClassTitle.size() <= 120))
+        && data.entryMethod is string && data.entryMethod in ['QR Okuma', 'Yönetici Girişi']
+        && data.membershipStatus is string && data.membershipStatus in ['aktif', 'dondurulmuş', 'süresi dolmuş', 'yok']
+        && data.createdAt is timestamp;
+    }
+
+    // Şema Doğrulama: Uygulama İçi Bildirim (/users/{userId}/notifications/{notificationId})
+    function isValidAppNotification(data, userId) {
+      return data.keys().hasAll(['userId', 'senderId', 'senderName', 'type', 'title', 'message', 'isRead', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'senderId', 'senderName', 'type', 'title', 'message', 'actionView', 'relatedId', 'isRead', 'createdAt', 'updatedAt'])
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.senderId is string && isValidId(data.senderId)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100
+        && data.type is string && data.type in ['workout_reminder', 'membership_expiry', 'new_program', 'program_approved', 'appointment_status', 'inactivity_reminder', 'dues_reminder', 'class_booking']
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 500
+        && (!('actionView' in data) || (data.actionView is string && data.actionView in ['my-workouts', 'membership', 'classes', 'trainer-panel', 'explore', 'profile']))
+        && (!('relatedId' in data) || (data.relatedId is string && data.relatedId.size() <= 128))
+        && data.isRead is bool
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Web Push Bildirim Aboneliği (/users/{userId}/pushSubscriptions/{deviceId})
+    function isValidPushSubscription(data, userId, deviceId) {
+      return data.keys().hasAll(['userId', 'deviceId', 'channelMode', 'enabled', 'approvedAppointments', 'upcomingClasses', 'minutesBefore', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'deviceId', 'channelMode', 'fcmToken', 'enabled', 'approvedAppointments', 'upcomingClasses', 'minutesBefore', 'userAgent', 'updatedAt'])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid && isValidId(data.userId)
+        && data.deviceId is string && data.deviceId == deviceId && isValidId(data.deviceId)
+        && data.channelMode is string && data.channelMode in ['fcm', 'browser']
+        && (!('fcmToken' in data) || (data.fcmToken is string && data.fcmToken.size() >= 10 && data.fcmToken.size() <= 512))
+        && data.enabled is bool
+        && data.approvedAppointments is bool
+        && data.upcomingClasses is bool
+        && data.minutesBefore is int && data.minutesBefore >= 15 && data.minutesBefore <= 120
+        && (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 200))
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Günlük Beslenme ve Su Hedefleri (/users/{userId}/nutritionTargets/{targetId})
+    function isValidNutritionTarget(data, userId) {
+      return data.keys().hasAll(['userId', 'goal', 'dailyCalorieTarget', 'proteinTargetG', 'carbsTargetG', 'fatTargetG', 'waterTargetMl', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'goal', 'dailyCalorieTarget', 'proteinTargetG', 'carbsTargetG', 'fatTargetG', 'waterTargetMl', 'updatedAt'])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid && isValidId(data.userId)
+        && data.goal is string && data.goal in ['baslangic', 'kilo-verme', 'kas-gelistirme', 'form-koruma']
+        && data.dailyCalorieTarget is int && data.dailyCalorieTarget >= 800 && data.dailyCalorieTarget <= 8000
+        && data.proteinTargetG is int && data.proteinTargetG >= 20 && data.proteinTargetG <= 500
+        && data.carbsTargetG is int && data.carbsTargetG >= 20 && data.carbsTargetG <= 1000
+        && data.fatTargetG is int && data.fatTargetG >= 10 && data.fatTargetG <= 400
+        && data.waterTargetMl is int && data.waterTargetMl >= 500 && data.waterTargetMl <= 8000
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Öğün ve Makro Kaydı (/users/{userId}/mealLogs/{mealId})
+    function isValidMealLog(data, userId) {
+      return data.keys().hasAll(['userId', 'mealType', 'foodName', 'calories', 'proteinG', 'carbsG', 'fatG', 'loggedDate', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'mealType', 'foodName', 'portionLabel', 'calories', 'proteinG', 'carbsG', 'fatG', 'loggedDate', 'notes', 'createdAt'])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid && isValidId(data.userId)
+        && data.mealType is string && data.mealType in ['Kahvaltı', 'Öğle', 'Akşam', 'Ara Öğün']
+        && data.foodName is string && data.foodName.size() >= 1 && data.foodName.size() <= 120
+        && (!('portionLabel' in data) || (data.portionLabel is string && data.portionLabel.size() <= 80))
+        && data.calories is number && data.calories >= 1 && data.calories <= 5000
+        && data.proteinG is number && data.proteinG >= 0 && data.proteinG <= 500
+        && data.carbsG is number && data.carbsG >= 0 && data.carbsG <= 800
+        && data.fatG is number && data.fatG >= 0 && data.fatG <= 400
+        && data.loggedDate is string && isValidDateId(data.loggedDate)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 240))
+        && data.createdAt == request.time;
+    }
+
+    // Şema Doğrulama: Günlük Su Tüketim Kaydı (/users/{userId}/waterLogs/{dateStr})
+    function isValidWaterLog(data, userId, dateStr) {
+      return data.keys().hasAll(['userId', 'date', 'amountMl', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'date', 'amountMl', 'updatedAt'])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid && isValidId(data.userId)
+        && data.date is string && data.date == dateStr && isValidDateId(data.date)
+        && data.amountMl is int && data.amountMl >= 0 && data.amountMl <= 15000
         && data.updatedAt == request.time;
     }
 
@@ -144,28 +480,210 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
-    // 1. Kullanıcılar Koleksiyonu (/users/{userId})
-    // KURAL: Kullanıcı profilini sadece sahibi veya yönetici okuyabilir. Yeni kayıtlarda rol zorunlu olarak "kullanici" olur ve kimse kendi rolünü değiştiremez.
-    match /users/{userId} {
+    // Atomik Beğeni Kontrolü: Beğeni sayacı yalnızca kullanıcının likedRoutines belgesi aynı işlemde oluşturulduğunda/silindiğinde +1 veya -1 değişebilir.
+    function isAtomicLikeIncrement(routineId) {
+      return resource.data.status in ['yayında', 'yayinda']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
+        && incoming().likesCount == currentLikesCount(existing()) + 1
+        && !exists(/databases/$(database)/documents/users/$(request.auth.uid)/likedRoutines/$(routineId))
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/likedRoutines/$(routineId));
+    }
+
+    function isAtomicLikeDecrement(routineId) {
+      return resource.data.status in ['yayında', 'yayinda']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
+        && currentLikesCount(existing()) > 0
+        && incoming().likesCount == currentLikesCount(existing()) - 1
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid)/likedRoutines/$(routineId))
+        && !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/likedRoutines/$(routineId));
+    }
+
+    // Şema Doğrulama: Program Yorum ve Puanlaması (/sharedRoutines/{routineId}/reviews/{userId})
+    function isValidRoutineReview(data, routineId, userId) {
+      return data.keys().hasAll(['routineId', 'userId', 'authorName', 'rating', 'comment', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['routineId', 'userId', 'authorName', 'rating', 'comment', 'createdAt', 'updatedAt'])
+        && data.routineId is string && data.routineId == routineId && isValidId(data.routineId)
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid && isValidId(data.userId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.rating is int && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // Atomik Yorum/Puan Kontrolü: Kullanıcının review belgesiyle birlikte sharedRoutines ratingSum/ratingCount güncellenir.
+    function isAtomicReviewWrite(routineId) {
+      return resource.data.status in ['yayında', 'yayinda']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['ratingSum', 'ratingCount', 'updatedAt'])
+        && existsAfter(/databases/$(database)/documents/sharedRoutines/$(routineId)/reviews/$(request.auth.uid))
+        && (
+          (!exists(/databases/$(database)/documents/sharedRoutines/$(routineId)/reviews/$(request.auth.uid))
+            && incoming().ratingCount == currentRatingCount(existing()) + 1
+            && incoming().ratingSum == currentRatingSum(existing()) + getAfter(/databases/$(database)/documents/sharedRoutines/$(routineId)/reviews/$(request.auth.uid)).data.rating) ||
+          (exists(/databases/$(database)/documents/sharedRoutines/$(routineId)/reviews/$(request.auth.uid))
+            && incoming().ratingCount == currentRatingCount(existing())
+            && incoming().ratingSum == currentRatingSum(existing()) - get(/databases/$(database)/documents/sharedRoutines/$(routineId)/reviews/$(request.auth.uid)).data.rating + getAfter(/databases/$(database)/documents/sharedRoutines/$(routineId)/reviews/$(request.auth.uid)).data.rating)
+        );
+    }
+
+    function isAtomicReviewDelete(routineId) {
+      return resource.data.status in ['yayında', 'yayinda']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['ratingSum', 'ratingCount', 'updatedAt'])
+        && currentRatingCount(existing()) > 0
+        && exists(/databases/$(database)/documents/sharedRoutines/$(routineId)/reviews/$(request.auth.uid))
+        && !existsAfter(/databases/$(database)/documents/sharedRoutines/$(routineId)/reviews/$(request.auth.uid))
+        && incoming().ratingCount == currentRatingCount(existing()) - 1
+        && incoming().ratingSum == currentRatingSum(existing()) - get(/databases/$(database)/documents/sharedRoutines/$(routineId)/reviews/$(request.auth.uid)).data.rating;
+    }
+
+    // Şema Doğrulama: Kullanıcı Takibi (/users/{userId}/following/{targetUserId})
+    function isValidUserFollow(data, userId, targetUserId) {
+      return data.keys().hasAll(['userId', 'targetUserId', 'targetAuthorName', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'targetUserId', 'targetAuthorName', 'createdAt'])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid && isValidId(data.userId)
+        && data.targetUserId is string && data.targetUserId == targetUserId && data.targetUserId != userId && isValidId(data.targetUserId)
+        && data.targetAuthorName is string && data.targetAuthorName.size() >= 1 && data.targetAuthorName.size() <= 100
+        && data.createdAt == request.time;
+    }
+
+    // Şema Doğrulama: Topluluk Liderlik Tablosu İstatistikleri (/communityStats/{userId})
+    function isValidCommunityStats(data, userId) {
+      return data.keys().hasAll(['userId', 'displayName', 'followersCount', 'weeklyScore', 'weeklySessions', 'publishedRoutinesCount', 'totalLikes', 'isPublic', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'displayName', 'followersCount', 'weeklyScore', 'weeklySessions', 'publishedRoutinesCount', 'totalLikes', 'isPublic', 'updatedAt'])
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.followersCount is int && data.followersCount >= 0 && data.followersCount <= 1000000
+        && data.weeklyScore is int && data.weeklyScore >= 0 && data.weeklyScore <= 1000000
+        && data.weeklySessions is int && data.weeklySessions >= 0 && data.weeklySessions <= 1000
+        && data.publishedRoutinesCount is int && data.publishedRoutinesCount >= 0 && data.publishedRoutinesCount <= 1000
+        && data.totalLikes is int && data.totalLikes >= 0 && data.totalLikes <= 1000000
+        && data.isPublic is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isAtomicFollowIncrement(targetUserId) {
+      return targetUserId != request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt'])
+        && incoming().followersCount == existing().followersCount + 1
+        && !exists(/databases/$(database)/documents/users/$(request.auth.uid)/following/$(targetUserId))
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/following/$(targetUserId));
+    }
+
+    function isAtomicFollowDecrement(targetUserId) {
+      return targetUserId != request.auth.uid
+        && existing().followersCount > 0
+        && incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt'])
+        && incoming().followersCount == existing().followersCount - 1
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid)/following/$(targetUserId))
+        && !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/following/$(targetUserId));
+    }
+
+    // Şema Doğrulama: Rutin Raporlama & Moderasyon Kuyruğu (/routineReports/{reportId})
+    function isValidRoutineReport(data) {
+      return data.keys().hasAll(['routineId', 'routineTitle', 'routineAuthorId', 'routineAuthorName', 'reporterId', 'reporterName', 'reason', 'status', 'createdAt'])
+        && data.keys().hasOnly(['routineId', 'routineTitle', 'routineAuthorId', 'routineAuthorName', 'reporterId', 'reporterName', 'reason', 'details', 'status', 'resolution', 'reviewedBy', 'reviewNote', 'createdAt', 'reviewedAt'])
+        && data.routineId is string && isValidId(data.routineId)
+        && data.routineTitle is string && data.routineTitle.size() >= 1 && data.routineTitle.size() <= 120
+        && data.routineAuthorId is string && isValidId(data.routineAuthorId)
+        && data.routineAuthorName is string && data.routineAuthorName.size() >= 1 && data.routineAuthorName.size() <= 100
+        && data.reporterId is string && isValidId(data.reporterId)
+        && data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 100
+        && data.reason is string && data.reason in ['Uygunsuz İçerik', 'Hatalı / Güvensiz Teknik', 'Spam / Reklam', 'Diğer']
+        && (!('details' in data) || (data.details is string && data.details.size() <= 400))
+        && data.status is string && data.status in ['inceleniyor', 'çözüldü', 'reddedildi']
+        && (!('resolution' in data) || (data.resolution is string && data.resolution in ['yayında_kaldı', 'yayından_kaldırıldı', 'yoksayıldı']))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() >= 1 && data.reviewedBy.size() <= 100))
+        && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 300))
+        && data.createdAt is timestamp
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp);
+    }
+
+    // Şema Doğrulama: Yönetici Denetim Kaydı (/adminAuditLogs/{logId})
+    function isValidAdminAuditLog(data) {
+      return data.keys().hasAll(['actorId', 'actorName', 'actionType', 'targetType', 'targetId', 'targetTitle', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['actorId', 'actorName', 'actionType', 'targetType', 'targetId', 'targetTitle', 'summary', 'itemCount', 'createdAt'])
+        && data.actorId is string && isValidId(data.actorId)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100
+        && data.actionType is string && data.actionType in [
+          'routine_approve', 'routine_reject', 'bulk_routine_approve', 'bulk_routine_reject',
+          'report_resolve', 'report_unpublish', 'bulk_report_resolve',
+          'appointment_approve', 'appointment_reject', 'appointment_reschedule', 'bulk_appointment_decision',
+          'role_update', 'trainer_assign', 'membership_update', 'package_update', 'backup_create', 'csv_import'
+        ]
+        && data.targetType is string && data.targetType in ['routine', 'report', 'appointment', 'user', 'membership', 'package', 'groupClass', 'backup']
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 200
+        && data.targetTitle is string && data.targetTitle.size() >= 1 && data.targetTitle.size() <= 160
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 400
+        && (!('itemCount' in data) || (data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 10000))
+        && data.createdAt == request.time;
+    }
+
+    // 0. Yönetici Kayıtları (/admins/{adminId}) - Sadece okuma (yetki kontrolü için), istemciden yazılamaz.
+    match /admins/{adminId} {
+      allow get: if (isOwner(adminId) || isAdmin()) && isValidId(adminId);
+      allow list, write: if false;
+    }
+
+    // 0b. Kullanıcı Rolleri Koleksiyonu (/userRoles/{userId}) - Rol profil dokümanından ayrılmıştır.
+    match /userRoles/{userId} {
       allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
       allow list: if isAdmin();
-      // İlk oluşturmada rol yalnızca "kullanici" olabilir.
+      allow create: if isValidId(userId)
+        && isValidUserRoleDoc(incoming(), userId)
+        && (
+          (isOwner(userId)
+            && incoming().userId == request.auth.uid
+            && (
+              (incoming().rol == 'kullanici' && !('updatedBy' in incoming())) ||
+              (isBootstrappedAdmin()
+                && incoming().rol == 'yonetici'
+                && (!('updatedBy' in incoming()) || incoming().updatedBy == request.auth.uid))
+            )) ||
+          (isAdmin() && incoming().rol in ['kullanici', 'antrenor'])
+        );
+      allow update: if isAdmin()
+        && isValidId(userId)
+        && isValidUserRoleDoc(incoming(), userId)
+        && incoming().userId == existing().userId
+        && (
+          incoming().rol in ['kullanici', 'antrenor'] ||
+          (isOwner(userId) && isBootstrappedAdmin() && incoming().rol == 'yonetici')
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly(['rol', 'updatedBy', 'updatedAt']);
+      allow delete: if isValidId(userId) && (
+        (isOwner(userId) && existing().rol == 'kullanici' && !isBootstrappedAdmin()) ||
+        isAdmin()
+      );
+    }
+
+    // 1. Kullanıcılar Koleksiyonu (/users/{userId}) - Kişisel profil alanı; kullanıcı rol alanına yazamaz.
+    match /users/{userId} {
+      allow get: if (isOwner(userId) || isAdmin() || isAssignedTrainerFor(userId)) && isValidId(userId);
+      allow list: if isAdmin();
       allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
-        && incoming().rol == 'kullanici';
-      // Güncellemede mevcut rol alanı kesinlikle değiştirilemez (kimse kendi rolünü değiştiremez).
-      allow update: if isOwner(userId)
-        && isValidId(userId)
+        && incoming().userId == request.auth.uid
+        && !('rol' in incoming())
+        && (!('createdAt' in incoming()) || incoming().createdAt == request.time);
+      allow update: if isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().userId == existing().userId
-        && (
-          ('rol' in existing() && incoming().rol == existing().rol && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'goal', 'level', 'heightCm', 'weightKg', 'weeklyDays', 'updatedAt'])) ||
-          (!('rol' in existing()) && incoming().rol == 'kullanici' && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'rol', 'goal', 'level', 'heightCm', 'weightKg', 'weeklyDays', 'updatedAt']))
-        );
+        && ((!('createdAt' in existing()) && !('createdAt' in incoming())) ||
+            ('createdAt' in existing() && 'createdAt' in incoming() && incoming().createdAt == existing().createdAt))
+        && isOwner(userId)
+        && ((!('rol' in existing()) && !('rol' in incoming())) ||
+            ('rol' in existing() && 'rol' in incoming() && incoming().rol == existing().rol))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'goal', 'level', 'heightCm', 'weightKg', 'weeklyDays', 'kvkkConsent', 'kvkkConsentAt', 'updatedAt']);
+      allow delete: if isValidId(userId) && (
+        (isOwner(userId)
+          && (!('rol' in existing()) || existing().rol == 'kullanici')
+          && (!exists(/databases/$(database)/documents/userRoles/$(userId)) ||
+              get(/databases/$(database)/documents/userRoles/$(userId)).data.rol == 'kullanici')) ||
+        isAdmin()
+      );
 
       // 2. Favoriler Alt Koleksiyonu (/users/{userId}/favorites/{equipmentId})
-      // KURAL: Favoriler sadece sahibine açıktır; yalnızca sahibi okuyabilir, ekleyebilir ve silebilir.
       match /favorites/{equipmentId} {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(equipmentId);
         allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
@@ -177,44 +695,565 @@ service cloud.firestore {
       }
 
       // 2b. Beğenilen Antrenmanlar Alt Koleksiyonu (/users/{userId}/likedRoutines/{routineId})
-      // KURAL: Kullanıcının beğendiği antrenman kayıtları sadece sahibine açıktır.
       match /likedRoutines/{routineId} {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(routineId);
         allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
         allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(routineId)
-          && isValidRoutineLike(incoming(), userId, routineId);
+          && isValidRoutineLike(incoming(), userId, routineId)
+          && exists(/databases/$(database)/documents/sharedRoutines/$(routineId));
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(routineId);
       }
 
+      // 2c. Günlük Yapay Zekâ Kota ve Hız Sınırı Takibi (/users/{userId}/aiUsage/{dateStr})
+      // KURAL: Sayaç yalnızca 1'den başlayarak +1 artırılabilir (maks 20/gün) ve 60 sn içinde en fazla 5 istek yapılabilir; düşürülemez, silinemez.
+      match /aiUsage/{dateStr} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidDateId(dateStr);
+        allow list: if false;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidDateId(dateStr)
+          && isValidAiUsage(incoming(), userId, dateStr)
+          && incoming().count == 1
+          && incoming().windowCount == 1
+          && incoming().windowStart == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidDateId(dateStr)
+          && isValidAiUsage(incoming(), userId, dateStr)
+          && incoming().userId == existing().userId
+          && incoming().date == existing().date
+          && incoming().count == existing().count + 1
+          && incoming().diff(existing()).affectedKeys().hasOnly(['count', 'windowStart', 'windowCount', 'updatedAt'])
+          && (
+            (
+              !('windowStart' in existing())
+              && incoming().windowStart == request.time
+              && incoming().windowCount == 1
+            ) || (
+              'windowStart' in existing()
+              && 'windowCount' in existing()
+              && (
+                (request.time >= existing().windowStart + duration.value(60, 's')
+                  && incoming().windowStart == request.time
+                  && incoming().windowCount == 1) ||
+                (request.time < existing().windowStart + duration.value(60, 's')
+                  && incoming().windowStart == existing().windowStart
+                  && incoming().windowCount == existing().windowCount + 1
+                  && existing().windowCount < 5)
+              )
+            )
+          );
+        allow delete: if false;
+      }
+
+      // 2d. Tamamlanan Antrenman İlerleme Kayıtları (/users/{userId}/workoutLogs/{logId})
+      match /workoutLogs/{logId} {
+        allow get: if (isOwner(userId) || isAdmin() || isAssignedTrainerFor(userId)) && isValidId(userId) && isValidId(logId);
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin() || (isAssignedTrainerFor(userId) && resource.data.userId == userId);
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && isValidWorkoutLog(incoming(), userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(logId);
+      }
+
+      // 2e. Vücut Kilo Değişim Geçmişi (/users/{userId}/weightLogs/{logId})
+      match /weightLogs/{logId} {
+        allow get: if (isOwner(userId) || isAdmin() || isAssignedTrainerFor(userId)) && isValidId(userId) && isValidId(logId);
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin() || (isAssignedTrainerFor(userId) && resource.data.userId == userId);
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && isValidWeightLog(incoming(), userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(logId);
+      }
+
       // 3. Ön Kayıt / Randevular Alt Koleksiyonu (/users/{userId}/appointments/{appointmentId})
-      // KURAL: Randevuları yalnızca sahibi ve yönetici görüntüleyip yönetebilir.
       match /appointments/{appointmentId} {
         allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(appointmentId);
         allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin();
         allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(appointmentId)
-          && isValidAppointment(incoming(), userId);
+          && isValidAppointment(incoming(), userId)
+          && incoming().userId == request.auth.uid
+          && incoming().status == 'onay bekliyor'
+          && incoming().createdAt == request.time;
         allow update: if isValidId(userId)
           && isValidId(appointmentId)
           && isValidAppointment(incoming(), userId)
           && incoming().userId == existing().userId
           && incoming().createdAt == existing().createdAt
           && (
-            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'preferredTime'])) ||
-            isAdmin()
+            (isOwner(userId)
+              && (isOwnerAllowedStatus(incoming().status) || incoming().status == 'iptal edildi')
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'preferredTime', 'appointmentDate', 'appointmentSlot', 'timezone', 'slotId', 'rescheduledFrom', 'cancelReason'])) ||
+            (isAdmin()
+              && (isAdminDecisionStatus(incoming().status) || incoming().status == 'onay bekliyor')
+              && incoming().reviewedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'preferredTime', 'appointmentDate', 'appointmentSlot', 'timezone', 'slotId', 'rescheduledFrom', 'cancelReason', 'reviewedBy', 'reviewedAt']))
           );
         allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(appointmentId);
+      }
+
+      // 3a-2. Üyelik Kaydı Alt Koleksiyonu (/users/{userId}/memberships/{membershipId})
+      match /memberships/{membershipId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(membershipId);
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin();
+        allow create: if (isOwner(userId) || isAdmin())
+          && isValidId(userId)
+          && isValidId(membershipId)
+          && isValidMembership(incoming(), userId)
+          && incoming().createdAt == request.time
+          && (
+            isAdmin() || (
+              incoming().userId == request.auth.uid
+              && incoming().status == 'aktif'
+              && matchesConfiguredPackage(incoming().packageId, incoming().durationMonths, incoming().priceTry)
+            )
+          );
+        allow update: if isValidId(userId)
+          && isValidId(membershipId)
+          && isValidMembership(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && (
+            isAdmin() || (
+              isOwner(userId) && (
+                (incoming().status in ['aktif', 'dondurulmuş']
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'frozenAt', 'freezeReason', 'updatedAt'])) ||
+                (incoming().status == 'aktif'
+                  && matchesConfiguredPackage(incoming().packageId, incoming().durationMonths, incoming().priceTry)
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['packageId', 'packageName', 'durationMonths', 'priceTry', 'startDate', 'endDate', 'status', 'frozenAt', 'freezeReason', 'updatedAt']))
+              )
+            )
+          );
+        allow delete: if isAdmin() && isValidId(userId) && isValidId(membershipId);
+      }
+
+      // 3a-3. Ödeme Geçmişi ve Aidat Takibi Alt Koleksiyonu (/users/{userId}/payments/{paymentId})
+      match /payments/{paymentId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(paymentId);
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin();
+        allow create: if (isOwner(userId) || isAdmin())
+          && isValidId(userId)
+          && isValidId(paymentId)
+          && isValidPayment(incoming(), userId)
+          && incoming().createdAt == request.time
+          && (
+            isAdmin() || (
+              incoming().userId == request.auth.uid
+              && incoming().status == 'ödendi'
+              && matchesConfiguredPackage(incoming().packageId, incoming().durationMonths, incoming().amountTry)
+            )
+          );
+        allow update: if isValidId(userId)
+          && isValidId(paymentId)
+          && isValidPayment(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && (
+            isAdmin() || (
+              isOwner(userId)
+              && existing().status in ['beklemede', 'gecikmiş']
+              && incoming().status == 'ödendi'
+              && incoming().amountTry == existing().amountTry
+              && incoming().packageId == existing().packageId
+              && incoming().updatedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentMethod', 'paidDate', 'paymentProvider', 'providerTransactionId', 'receiptNumber', 'cardLast4', 'cardBrand', 'updatedAt'])
+            )
+          );
+        allow delete: if false;
+      }
+
+      // 3a-4. QR Kod ile Salona Giriş ve Devam Takibi (/users/{userId}/checkIns/{checkInId})
+      match /checkIns/{checkInId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(checkInId);
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin();
+        allow create: if (isOwner(userId) || isAdmin())
+          && isValidId(userId)
+          && isValidId(checkInId)
+          && isValidCheckIn(incoming(), userId)
+          && incoming().createdAt == request.time
+          && (isAdmin() || incoming().userId == request.auth.uid);
+        allow update: if (isOwner(userId) || isAdmin())
+          && isValidId(userId)
+          && isValidId(checkInId)
+          && isValidCheckIn(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['checkOutTime']);
+        allow delete: if isAdmin() && isValidId(userId) && isValidId(checkInId);
+      }
+
+      // 3a-5. Uygulama İçi Bildirimler Alt Koleksiyonu (/users/{userId}/notifications/{notificationId})
+      match /notifications/{notificationId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(notificationId);
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin();
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(notificationId)
+          && isValidAppNotification(incoming(), userId)
+          && incoming().senderId == request.auth.uid
+          && incoming().isRead == false
+          && incoming().createdAt == request.time
+          && (
+            isAdmin() ||
+            (isOwner(userId) && incoming().type in ['workout_reminder', 'membership_expiry', 'inactivity_reminder']) ||
+            (isAssignedTrainerFor(userId) && incoming().type in ['new_program', 'program_approved', 'appointment_status', 'inactivity_reminder', 'workout_reminder']) ||
+            (incoming().type == 'appointment_status'
+              && exists(/databases/$(database)/documents/trainerAssignments/$(request.auth.uid))
+              && get(/databases/$(database)/documents/trainerAssignments/$(request.auth.uid)).data.trainerId == userId
+              && get(/databases/$(database)/documents/trainerAssignments/$(request.auth.uid)).data.status == 'aktif')
+          );
+        allow update: if (isOwner(userId) || isAdmin())
+          && isValidId(userId)
+          && isValidId(notificationId)
+          && isValidAppNotification(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().senderId == existing().senderId
+          && incoming().senderName == existing().senderName
+          && incoming().type == existing().type
+          && incoming().title == existing().title
+          && incoming().message == existing().message
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt']);
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(notificationId);
+      }
+
+      // 3a-6. Beslenme ve Kalori Hedefleri (/users/{userId}/nutritionTargets/{targetId})
+      match /nutritionTargets/{targetId} {
+        allow get: if (isOwner(userId) || isAdmin() || isAssignedTrainerFor(userId)) && isValidId(userId) && isValidId(targetId);
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin() || (isAssignedTrainerFor(userId) && resource.data.userId == userId);
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(targetId)
+          && isValidNutritionTarget(incoming(), userId);
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(targetId)
+          && isValidNutritionTarget(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['goal', 'dailyCalorieTarget', 'proteinTargetG', 'carbsTargetG', 'fatTargetG', 'waterTargetMl', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(targetId);
+      }
+
+      // 3a-7. Öğün Kayıtları (/users/{userId}/mealLogs/{mealId})
+      match /mealLogs/{mealId} {
+        allow get: if (isOwner(userId) || isAdmin() || isAssignedTrainerFor(userId)) && isValidId(userId) && isValidId(mealId);
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin() || (isAssignedTrainerFor(userId) && resource.data.userId == userId);
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(mealId)
+          && isValidMealLog(incoming(), userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(mealId);
+      }
+
+      // 3a-8. Günlük Su Tüketimi (/users/{userId}/waterLogs/{dateStr})
+      match /waterLogs/{dateStr} {
+        allow get: if (isOwner(userId) || isAdmin() || isAssignedTrainerFor(userId)) && isValidId(userId) && isValidDateId(dateStr);
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin() || (isAssignedTrainerFor(userId) && resource.data.userId == userId);
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidDateId(dateStr)
+          && isValidWaterLog(incoming(), userId, dateStr);
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidDateId(dateStr)
+          && isValidWaterLog(incoming(), userId, dateStr)
+          && incoming().userId == existing().userId
+          && incoming().date == existing().date
+          && incoming().diff(existing()).affectedKeys().hasOnly(['amountMl', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidDateId(dateStr);
+      }
+
+      // 3a-9. Takip Edilen Topluluk Yazarları (/users/{userId}/following/{targetUserId})
+      match /following/{targetUserId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(targetUserId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(targetUserId)
+          && isValidUserFollow(incoming(), userId, targetUserId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(targetUserId);
+      }
+
+      // 3a-10. Tarayıcı & FCM Push Bildirim Abonelikleri (/users/{userId}/pushSubscriptions/{deviceId})
+      match /pushSubscriptions/{deviceId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(deviceId);
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin();
+        allow create, update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(deviceId)
+          && isValidPushSubscription(incoming(), userId, deviceId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(deviceId);
+      }
+    }
+
+    // 3b. Yönetici Randevu Denetimi için CollectionGroup Okuma Kuralı
+    match /{path=**}/appointments/{appointmentId} {
+      allow get, list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+    }
+
+    // 3b-2. Yönetici Yapay Zekâ Kullanım Gözlemlenebilirliği için CollectionGroup Okuma Kuralı
+    match /{path=**}/aiUsage/{dateStr} {
+      allow get, list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+    }
+
+    // 3b-3. Yönetici Üyelik Denetimi için CollectionGroup Okuma Kuralı
+    match /{path=**}/memberships/{membershipId} {
+      allow get, list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+    }
+
+    // 3b-4. Yönetici Ödeme Geçmişi Denetimi için CollectionGroup Okuma Kuralı
+    match /{path=**}/payments/{paymentId} {
+      allow get, list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+    }
+
+    // 3b-5. Yönetici QR Giriş & Devam Takibi için CollectionGroup Okuma Kuralı
+    match /{path=**}/checkIns/{checkInId} {
+      allow get, list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+    }
+
+    // 3b-6. Yönetici İstatistikleri için Favori Ekipmanlar CollectionGroup Okuma Kuralı
+    match /{path=**}/favorites/{equipmentId} {
+      allow get, list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+    }
+
+    // 3b-7. Yönetici İstatistikleri için Antrenman Kayıtları CollectionGroup Okuma Kuralı
+    match /{path=**}/workoutLogs/{logId} {
+      allow get, list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+    }
+
+    // 3b-8. Grup Dersi Rezervasyonları için CollectionGroup Okuma Kuralı
+    match /{path=**}/bookings/{userId} {
+      allow get, list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+    }
+
+    // 3d. Üyelik Paketleri (/membershipPackages/{packageId})
+    match /membershipPackages/{packageId} {
+      allow get: if isValidMembershipPackageId(packageId);
+      allow list: if resource.data.isActive == true || isAdmin();
+      allow create, update: if isAdmin()
+        && isValidMembershipPackageId(packageId)
+        && isValidMembershipPackage(incoming(), packageId);
+      allow delete: if false;
+    }
+
+    // 3c. Misafir Ön Kayıt / Randevular (/publicAppointments/{appointmentId})
+    // KURAL: Ziyaretçi yalnızca "onay bekliyor" durumunda yeni başvuru bırakabilir; okuma, onaylama ve silme yalnızca yöneticiye açıktır.
+    match /publicAppointments/{appointmentId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(appointmentId)
+        && isValidPublicAppointment(incoming())
+        && incoming().status == 'onay bekliyor'
+        && incoming().createdAt == request.time
+        && !('reviewedBy' in incoming())
+        && !('reviewedAt' in incoming());
+      allow update: if isAdmin()
+        && isValidId(appointmentId)
+        && isValidPublicAppointment(incoming())
+        && incoming().createdAt == existing().createdAt
+        && (isAdminDecisionStatus(incoming().status) || incoming().status == 'onay bekliyor')
+        && incoming().reviewedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'preferredTime', 'appointmentDate', 'appointmentSlot', 'timezone', 'slotId', 'rescheduledFrom', 'cancelReason', 'reviewedBy', 'reviewedAt']);
+      allow delete: if isAdmin() && isValidId(appointmentId);
+    }
+
+    // Şema Doğrulama: Randevu Takvimi Slotları (/appointmentSlots/{slotId})
+    function isValidSlotId(slotId) {
+      return slotId is string
+        && slotId.size() >= 15
+        && slotId.size() <= 160
+        && slotId.matches('^(tour|pt_[a-zA-Z0-9_\\-]+)_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}$');
+    }
+
+    function isValidAppointmentSlot(data, slotId) {
+      return data.keys().hasAll(['slotId', 'slotType', 'date', 'time', 'capacity', 'bookedCount', 'updatedAt'])
+        && data.keys().hasOnly(['slotId', 'slotType', 'date', 'time', 'trainerId', 'capacity', 'bookedCount', 'isBlocked', 'updatedAt'])
+        && data.slotId is string && data.slotId == slotId && isValidSlotId(data.slotId)
+        && data.slotType is string && data.slotType in ['tour', 'pt']
+        && isValidDateId(data.date)
+        && data.time is string && data.time.size() == 5 && data.time.matches('^[0-9]{2}:[0-9]{2}$')
+        && (!('trainerId' in data) || isValidId(data.trainerId))
+        && data.capacity is int && data.capacity >= 1 && data.capacity <= 20
+        && data.bookedCount is int && data.bookedCount >= 0 && data.bookedCount <= data.capacity
+        && (!('isBlocked' in data) || data.isBlocked is bool)
+        && data.updatedAt == request.time;
+    }
+
+    // 3e. Randevu Takvimi ve Kontenjan Slotları (/appointmentSlots/{slotId})
+    match /appointmentSlots/{slotId} {
+      allow get, list: if true;
+      allow create: if isValidSlotId(slotId)
+        && isValidAppointmentSlot(incoming(), slotId)
+        && (
+          isAdmin() ||
+          (isTrainer() && incoming().slotType == 'pt' && incoming().trainerId == request.auth.uid) ||
+          (incoming().slotType == 'tour'
+            && incoming().capacity == 3
+            && incoming().bookedCount == 1
+            && (!('isBlocked' in incoming()) || incoming().isBlocked == false)) ||
+          (isSignedIn()
+            && incoming().slotType == 'pt'
+            && incoming().capacity == 1
+            && incoming().bookedCount == 1
+            && 'trainerId' in incoming()
+            && exists(/databases/$(database)/documents/trainerAssignments/$(request.auth.uid))
+            && get(/databases/$(database)/documents/trainerAssignments/$(request.auth.uid)).data.trainerId == incoming().trainerId
+            && get(/databases/$(database)/documents/trainerAssignments/$(request.auth.uid)).data.status == 'aktif')
+        );
+      allow update: if isValidSlotId(slotId)
+        && isValidAppointmentSlot(incoming(), slotId)
+        && incoming().slotId == existing().slotId
+        && incoming().slotType == existing().slotType
+        && incoming().date == existing().date
+        && incoming().time == existing().time
+        && (
+          isAdmin() ||
+          (isTrainer() && existing().slotType == 'pt' && existing().trainerId == request.auth.uid) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'updatedAt'])
+            && (!('isBlocked' in existing()) || existing().isBlocked == false)
+            && (
+              (incoming().bookedCount == existing().bookedCount + 1 && existing().bookedCount < existing().capacity) ||
+              (incoming().bookedCount == existing().bookedCount - 1 && existing().bookedCount > 0)
+            )
+          )
+        );
+      allow delete: if isAdmin() && isValidSlotId(slotId);
+    }
+
+    // Şema Doğrulama: Salon Anlık Doluluk Durumu (/gymStatus/occupancy)
+    function isValidGymOccupancy(data) {
+      return data.keys().hasAll(['currentCount', 'maxCapacity', 'updatedAt'])
+        && data.keys().hasOnly(['currentCount', 'maxCapacity', 'peakHoursNote', 'updatedBy', 'updatedAt'])
+        && data.currentCount is int && data.currentCount >= 0 && data.currentCount <= data.maxCapacity
+        && data.maxCapacity is int && data.maxCapacity >= 10 && data.maxCapacity <= 500
+        && (!('peakHoursNote' in data) || (data.peakHoursNote is string && data.peakHoursNote.size() <= 160))
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 100))
+        && data.updatedAt == request.time;
+    }
+
+    // 3f. Salon Anlık Doluluk Göstergesi (/gymStatus/{statusId})
+    match /gymStatus/{statusId} {
+      allow get: if statusId == 'occupancy';
+      allow list: if false;
+      allow create: if statusId == 'occupancy'
+        && isAdmin()
+        && isValidGymOccupancy(incoming());
+      allow update: if statusId == 'occupancy'
+        && isValidGymOccupancy(incoming())
+        && (
+          isAdmin() ||
+          (isSignedIn()
+            && incoming().maxCapacity == existing().maxCapacity
+            && incoming().diff(existing()).affectedKeys().hasOnly(['currentCount', 'updatedAt'])
+            && (
+              (incoming().currentCount == existing().currentCount + 1 && existing().currentCount < existing().maxCapacity) ||
+              (incoming().currentCount == existing().currentCount - 1 && existing().currentCount > 0)
+            ))
+        );
+      allow delete: if false;
+    }
+
+    // Şema Doğrulama: Grup Dersleri Programı (/groupClasses/{classId})
+    function isValidGroupClass(data, classId) {
+      return data.keys().hasAll(['classId', 'title', 'category', 'instructorName', 'dayOfWeek', 'classDate', 'startTime', 'durationMin', 'studioRoom', 'level', 'capacity', 'enrolledCount', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['classId', 'title', 'category', 'instructorName', 'dayOfWeek', 'classDate', 'startTime', 'durationMin', 'studioRoom', 'level', 'capacity', 'enrolledCount', 'isActive', 'description', 'createdAt', 'updatedAt'])
+        && data.classId is string && data.classId == classId && isValidId(data.classId)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 100
+        && data.category is string && data.category in ['Pilates', 'Spinning', 'HIIT', 'Yoga', 'Kuvvet', 'Fonksiyonel']
+        && data.instructorName is string && data.instructorName.size() >= 2 && data.instructorName.size() <= 100
+        && data.dayOfWeek is string && data.dayOfWeek in ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar']
+        && isValidDateId(data.classDate)
+        && data.startTime is string && data.startTime.size() == 5 && data.startTime.matches('^[0-9]{2}:[0-9]{2}$')
+        && data.durationMin is int && data.durationMin >= 15 && data.durationMin <= 180
+        && data.studioRoom is string && data.studioRoom.size() >= 2 && data.studioRoom.size() <= 80
+        && data.level is string && data.level in ['Başlangıç', 'Orta', 'İleri']
+        && data.capacity is int && data.capacity >= 1 && data.capacity <= 60
+        && data.enrolledCount is int && data.enrolledCount >= 0 && data.enrolledCount <= data.capacity
+        && data.isActive is bool
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidClassBooking(data, classId, userId) {
+      return data.keys().hasAll(['classId', 'classTitle', 'userId', 'memberName', 'status', 'bookedAt'])
+        && data.keys().hasOnly(['classId', 'classTitle', 'userId', 'memberName', 'status', 'bookedAt', 'checkedInAt'])
+        && data.classId is string && data.classId == classId && isValidId(data.classId)
+        && data.classTitle is string && data.classTitle.size() >= 2 && data.classTitle.size() <= 100
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && data.status is string && data.status in ['kayıtlı', 'katıldı']
+        && data.bookedAt is timestamp
+        && (!('checkedInAt' in data) || data.checkedInAt is timestamp);
+    }
+
+    function isAtomicClassEnrollIncrement(classId) {
+      return existing().isActive == true
+        && existing().enrolledCount < existing().capacity
+        && incoming().diff(existing()).affectedKeys().hasOnly(['enrolledCount', 'updatedAt'])
+        && incoming().enrolledCount == existing().enrolledCount + 1
+        && !exists(/databases/$(database)/documents/groupClasses/$(classId)/bookings/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/groupClasses/$(classId)/bookings/$(request.auth.uid));
+    }
+
+    function isAtomicClassEnrollDecrement(classId) {
+      return existing().enrolledCount > 0
+        && incoming().diff(existing()).affectedKeys().hasOnly(['enrolledCount', 'updatedAt'])
+        && incoming().enrolledCount == existing().enrolledCount - 1
+        && exists(/databases/$(database)/documents/groupClasses/$(classId)/bookings/$(request.auth.uid))
+        && !existsAfter(/databases/$(database)/documents/groupClasses/$(classId)/bookings/$(request.auth.uid));
+    }
+
+    // 3g. Grup Dersleri Programı ve Kontenjan Takibi (/groupClasses/{classId})
+    match /groupClasses/{classId} {
+      allow get: if isValidId(classId);
+      allow list: if resource.data.isActive == true || isAdmin() || isTrainer();
+      allow create: if isAdmin()
+        && isValidId(classId)
+        && isValidGroupClass(incoming(), classId)
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(classId)
+        && isValidGroupClass(incoming(), classId)
+        && incoming().classId == existing().classId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          isAtomicClassEnrollIncrement(classId) ||
+          isAtomicClassEnrollDecrement(classId)
+        );
+      allow delete: if isAdmin() && isValidId(classId);
+
+      match /bookings/{userId} {
+        allow get: if (isOwner(userId) || isAdmin() || isTrainer()) && isValidId(classId) && isValidId(userId);
+        allow list: if isAdmin() || isTrainer() || (isOwner(userId) && resource.data.userId == request.auth.uid);
+        allow create: if isOwner(userId)
+          && isValidId(classId)
+          && isValidId(userId)
+          && isValidClassBooking(incoming(), classId, userId)
+          && incoming().userId == request.auth.uid
+          && incoming().status == 'kayıtlı'
+          && incoming().bookedAt == request.time
+          && exists(/databases/$(database)/documents/groupClasses/$(classId));
+        allow update: if (isAdmin() || isTrainer())
+          && isValidId(classId)
+          && isValidId(userId)
+          && isValidClassBooking(incoming(), classId, userId)
+          && incoming().userId == existing().userId
+          && incoming().classId == existing().classId
+          && incoming().bookedAt == existing().bookedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checkedInAt']);
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(classId) && isValidId(userId);
       }
     }
 
     // 4. Antrenman Planları Koleksiyonu (/workoutPlans/{planId})
-    // KURAL: Yayındaki antrenman planlarını herkes okuyabilir; diğerlerini sadece sahibi ve yönetici okuyabilir.
-    // İçeriği sadece sahibi düzenleyebilir (durumu sadece "taslak" veya "onay bekliyor" yapabilir).
-    // Durumu "yayında" veya "reddedildi" yapmak sadece yöneticiye açıktır.
-    // Silme işlemini sadece sahibi veya yönetici yapabilir.
     match /workoutPlans/{planId} {
       allow get: if isValidId(planId) && (
         resource.data.status in ['yayında', 'yayinda'] ||
@@ -238,11 +1277,9 @@ service cloud.firestore {
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && (
-          // Sahibi antrenman bilgilerini düzenleyebilir ancak durumu yalnızca "taslak" veya "onay bekliyor" yapabilir.
           (resource.data.userId == request.auth.uid
             && isOwnerAllowedStatus(incoming().status)
             && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'goal', 'level', 'equipmentSummary', 'notes', 'status', 'updatedAt'])) ||
-          // Durumu "yayında" veya "reddedildi" yapmak sadece yöneticiye açıktır.
           (isAdmin()
             && isAdminDecisionStatus(incoming().status)
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
@@ -254,12 +1291,7 @@ service cloud.firestore {
     }
 
     // 5. Paylaşılan Antrenmanlar Koleksiyonu (/sharedRoutines/{routineId})
-    // KURAL 1: Yayındaki antrenmanları herkes (giriş yapmamış ziyaretçiler dahil) okuyabilir; diğer durumdakileri ("taslak", "onay bekliyor", "reddedildi") sadece sahibi ve yönetici okuyabilir.
-    // KURAL 2: Antrenmanı sadece sahibi oluşturabilir ve düzenleyebilir; sahibi durumu yalnızca "taslak" veya "onay bekliyor" yapabilir.
-    // KURAL 3: Durumu "yayında" veya "reddedildi" yapmak sadece yöneticiye açıktır.
-    // KURAL 4: Antrenmanı sadece sahibi silebilir; yönetici de her antrenmanı silebilir.
     match /sharedRoutines/{routineId} {
-      // Okuma (get ve list): Yayındaki antrenmanlar herkese açık; diğerleri sadece sahibine ve yöneticiye açık.
       allow get: if isValidId(routineId) && (
         resource.data.status in ['yayında', 'yayinda'] ||
         (isSignedIn() && resource.data.userId == request.auth.uid) ||
@@ -269,18 +1301,19 @@ service cloud.firestore {
         (isSignedIn() && resource.data.userId == request.auth.uid) ||
         isAdmin();
 
-      // Oluşturma: Sadece giriş yapmış kullanıcı kendi adına "taslak" veya "onay bekliyor" durumunda oluşturabilir.
       allow create: if isSignedIn()
         && isValidId(routineId)
         && isValidSharedRoutine(incoming())
         && incoming().userId == request.auth.uid
         && incoming().createdAt == request.time
-        && isOwnerAllowedStatus(incoming().status);
+        && (isOwnerAllowedStatus(incoming().status) || (isAdmin() && incoming().status in ['taslak', 'onay bekliyor', 'yayında']))
+        && (!('likesCount' in incoming()) || incoming().likesCount == 0)
+        && (!('ratingSum' in incoming()) || incoming().ratingSum == 0)
+        && (!('ratingCount' in incoming()) || incoming().ratingCount == 0)
+        && !('rejectionReason' in incoming())
+        && !('reviewedBy' in incoming())
+        && !('reviewedAt' in incoming());
 
-      // Güncelleme:
-      // - Antrenman içeriğini sadece sahibi düzenleyebilir ve durumu yalnızca "taslak" veya "onay bekliyor" olabilir.
-      // - Durumu "yayında" veya "reddedildi" yapmak (karar bilgisiyle birlikte) sadece yöneticiye açıktır.
-      // - Yayındaki bir antrenmanın beğeni sayısını giriş yapmış kullanıcılar güncelleyebilir.
       allow update: if isSignedIn()
         && isValidId(routineId)
         && isValidSharedRoutine(incoming())
@@ -289,19 +1322,616 @@ service cloud.firestore {
         && (
           (resource.data.userId == request.auth.uid
             && isOwnerAllowedStatus(incoming().status)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'durationMin', 'targetDays', 'category', 'equipments', 'steps', 'status', 'rejectionReason', 'updatedAt'])) ||
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'durationMin', 'targetDays', 'category', 'goal', 'equipments', 'steps', 'status', 'weekNumber', 'updatedAt'])) ||
           (isAdmin()
             && isAdminDecisionStatus(incoming().status)
+            && incoming().reviewedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason', 'reviewedBy', 'reviewedAt', 'updatedAt'])) ||
-          (resource.data.status in ['yayında', 'yayinda']
-            && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']))
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['ratingSum', 'ratingCount', 'updatedAt'])) ||
+          isAtomicLikeIncrement(routineId) ||
+          isAtomicLikeDecrement(routineId) ||
+          isAtomicReviewWrite(routineId) ||
+          isAtomicReviewDelete(routineId)
         );
 
-      // Silme: Antrenmanı sadece sahibi silebilir; yönetici her antrenmanı silebilir.
       allow delete: if isSignedIn()
         && isValidId(routineId)
         && (resource.data.userId == request.auth.uid || isAdmin());
+
+      // 5b. Program Yorumları ve Yıldız Puanları (/sharedRoutines/{routineId}/reviews/{userId})
+      match /reviews/{userId} {
+        allow get: if isValidId(routineId) && isValidId(userId);
+        allow list: if isValidId(routineId) && resource.data.routineId == routineId;
+        allow create: if isOwner(userId)
+          && isValidId(routineId)
+          && isValidId(userId)
+          && isValidRoutineReview(incoming(), routineId, userId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/sharedRoutines/$(routineId));
+        allow update: if isOwner(userId)
+          && isValidId(routineId)
+          && isValidId(userId)
+          && isValidRoutineReview(incoming(), routineId, userId)
+          && incoming().routineId == existing().routineId
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'rating', 'comment', 'updatedAt']);
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(routineId) && isValidId(userId);
+      }
+    }
+
+    // Şema Doğrulama: Antrenör - Üye Ataması (/trainerAssignments/{memberId})
+    function isValidTrainerAssignment(data, memberId) {
+      return data.keys().hasAll(['memberId', 'memberName', 'trainerId', 'trainerName', 'status', 'assignedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'memberName', 'trainerId', 'trainerName', 'specialty', 'status', 'assignedBy', 'createdAt', 'updatedAt'])
+        && data.memberId is string && data.memberId == memberId && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && data.trainerId is string && isValidId(data.trainerId)
+        && data.trainerName is string && data.trainerName.size() >= 1 && data.trainerName.size() <= 100
+        && (!('specialty' in data) || (data.specialty is string && data.specialty.size() <= 100))
+        && data.status is string && data.status in ['aktif', 'pasif']
+        && data.assignedBy is string && data.assignedBy.size() >= 1 && data.assignedBy.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Antrenörün Üyeye Özel Hazırladığı Program (/trainerPrograms/{programId})
+    function isValidTrainerProgram(data) {
+      return data.keys().hasAll(['memberId', 'memberName', 'trainerId', 'trainerName', 'title', 'goal', 'level', 'category', 'durationMin', 'weeklyDays', 'equipments', 'exercises', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'memberName', 'trainerId', 'trainerName', 'title', 'goal', 'level', 'category', 'durationMin', 'weeklyDays', 'equipments', 'exercises', 'trainerNotes', 'status', 'createdAt', 'updatedAt'])
+        && data.memberId is string && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && data.trainerId is string && isValidId(data.trainerId)
+        && data.trainerName is string && data.trainerName.size() >= 1 && data.trainerName.size() <= 100
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.goal is string && data.goal in ['baslangic', 'kilo-verme', 'kas-gelistirme', 'form-koruma']
+        && data.level is string && data.level in ['Başlangıç', 'Orta', 'İleri']
+        && data.category is string && data.category in ['Isınma', 'Kardiyo', 'Kuvvet', 'Esneklik']
+        && data.durationMin is int && data.durationMin >= 5 && data.durationMin <= 300
+        && data.weeklyDays is int && data.weeklyDays >= 1 && data.weeklyDays <= 7
+        && data.equipments is list && data.equipments.size() >= 1 && data.equipments.size() <= 20
+        && data.equipments[0] is string && data.equipments[0].size() >= 1 && data.equipments[0].size() <= 100
+        && data.equipments[data.equipments.size() - 1] is string && data.equipments[data.equipments.size() - 1].size() >= 1 && data.equipments[data.equipments.size() - 1].size() <= 100
+        && data.exercises is list && data.exercises.size() >= 1 && data.exercises.size() <= 25
+        && data.exercises[0] is string && data.exercises[0].size() >= 1 && data.exercises[0].size() <= 300
+        && data.exercises[data.exercises.size() - 1] is string && data.exercises[data.exercises.size() - 1].size() >= 1 && data.exercises[data.exercises.size() - 1].size() <= 300
+        && (!('trainerNotes' in data) || (data.trainerNotes is string && data.trainerNotes.size() <= 500))
+        && data.status is string && data.status in ['taslak', 'aktif', 'tamamlandı']
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Antrenör Geri Bildirimi (/trainerFeedback/{feedbackId})
+    function isValidTrainerFeedback(data) {
+      return data.keys().hasAll(['memberId', 'memberName', 'trainerId', 'trainerName', 'topic', 'rating', 'message', 'relatedDate', 'memberRead', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'memberName', 'trainerId', 'trainerName', 'topic', 'rating', 'message', 'relatedDate', 'memberRead', 'createdAt', 'updatedAt'])
+        && data.memberId is string && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && data.trainerId is string && isValidId(data.trainerId)
+        && data.trainerName is string && data.trainerName.size() >= 1 && data.trainerName.size() <= 100
+        && data.topic is string && data.topic in ['Performans Değerlendirmesi', 'Form & Teknik', 'Beslenme & Toparlanma', 'Hedef Güncelleme']
+        && data.rating is string && data.rating in ['Harika', 'İyi', 'Geliştirilmeli']
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 800
+        && data.relatedDate is string && isValidDateId(data.relatedDate)
+        && data.memberRead is bool
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Antrenör - Üye Birebir Antrenman Randevusu (/trainingAppointments/{appointmentId})
+    function isValidTrainingAppointment(data) {
+      return data.keys().hasAll(['memberId', 'memberName', 'trainerId', 'trainerName', 'appointmentDate', 'appointmentTime', 'durationMin', 'focusArea', 'status', 'requestedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'memberName', 'trainerId', 'trainerName', 'appointmentDate', 'appointmentTime', 'timezone', 'durationMin', 'focusArea', 'notes', 'rescheduledFrom', 'cancelReason', 'status', 'requestedBy', 'createdAt', 'updatedAt'])
+        && data.memberId is string && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && data.trainerId is string && isValidId(data.trainerId)
+        && data.trainerName is string && data.trainerName.size() >= 1 && data.trainerName.size() <= 100
+        && data.appointmentDate is string && isValidDateId(data.appointmentDate)
+        && data.appointmentTime is string && data.appointmentTime.size() == 5 && data.appointmentTime.matches('^[0-9]{2}:[0-9]{2}$')
+        && (!('timezone' in data) || (data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 40))
+        && data.durationMin is int && data.durationMin >= 15 && data.durationMin <= 180
+        && data.focusArea is string && data.focusArea.size() >= 2 && data.focusArea.size() <= 120
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
+        && (!('rescheduledFrom' in data) || (data.rescheduledFrom is string && data.rescheduledFrom.size() <= 100))
+        && (!('cancelReason' in data) || (data.cancelReason is string && data.cancelReason.size() <= 240))
+        && data.status is string && data.status in ['beklemede', 'onaylandı', 'tamamlandı', 'iptal edildi']
+        && data.requestedBy is string && data.requestedBy in ['antrenor', 'uye']
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Antrenör İlerleme ve Ölçüm Notu (/trainerProgressNotes/{noteId})
+    function isValidTrainerProgressNote(data) {
+      return data.keys().hasAll(['memberId', 'memberName', 'trainerId', 'trainerName', 'noteDate', 'milestoneTitle', 'observation', 'visibility', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'memberName', 'trainerId', 'trainerName', 'noteDate', 'milestoneTitle', 'observation', 'nextTarget', 'weightKgSnapshot', 'visibility', 'createdAt', 'updatedAt'])
+        && data.memberId is string && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && data.trainerId is string && isValidId(data.trainerId)
+        && data.trainerName is string && data.trainerName.size() >= 1 && data.trainerName.size() <= 100
+        && data.noteDate is string && isValidDateId(data.noteDate)
+        && data.milestoneTitle is string && data.milestoneTitle.size() >= 2 && data.milestoneTitle.size() <= 120
+        && data.observation is string && data.observation.size() >= 5 && data.observation.size() <= 1000
+        && (!('nextTarget' in data) || (data.nextTarget is string && data.nextTarget.size() <= 300))
+        && (!('weightKgSnapshot' in data) || (data.weightKgSnapshot is number && data.weightKgSnapshot >= 20 && data.weightKgSnapshot <= 400))
+        && data.visibility is string && data.visibility in ['shared', 'trainer_only']
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // 6. Antrenör - Üye Atamaları (/trainerAssignments/{memberId})
+    match /trainerAssignments/{memberId} {
+      allow get: if isValidId(memberId) && (
+        isAdmin() ||
+        isOwner(memberId) ||
+        (isTrainer() && resource.data.trainerId == request.auth.uid)
+      );
+      allow list: if isAdmin() ||
+        (isTrainer() && resource.data.trainerId == request.auth.uid) ||
+        (isSignedIn() && resource.data.memberId == request.auth.uid);
+      allow create: if isAdmin()
+        && isValidId(memberId)
+        && isValidTrainerAssignment(incoming(), memberId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(memberId))
+        && isTargetUserTrainer(incoming().trainerId);
+      allow update: if isAdmin()
+        && isValidId(memberId)
+        && isValidTrainerAssignment(incoming(), memberId)
+        && incoming().memberId == existing().memberId
+        && incoming().createdAt == existing().createdAt
+        && isTargetUserTrainer(incoming().trainerId);
+      allow delete: if isAdmin() && isValidId(memberId);
+    }
+
+    // 7. Antrenör Özel Antrenman Programları (/trainerPrograms/{programId})
+    match /trainerPrograms/{programId} {
+      allow get: if isValidId(programId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.memberId == request.auth.uid) ||
+        (isTrainer() && resource.data.trainerId == request.auth.uid && isAssignedTrainerFor(resource.data.memberId))
+      );
+      allow list: if isAdmin() ||
+        (isTrainer() && resource.data.trainerId == request.auth.uid) ||
+        (isSignedIn() && resource.data.memberId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(programId)
+        && isValidTrainerProgram(incoming())
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (isTrainer() && incoming().trainerId == request.auth.uid && isAssignedTrainerFor(incoming().memberId))
+        );
+      allow update: if isSignedIn()
+        && isValidId(programId)
+        && isValidTrainerProgram(incoming())
+        && incoming().memberId == existing().memberId
+        && incoming().trainerId == existing().trainerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (isTrainer() && existing().trainerId == request.auth.uid && isAssignedTrainerFor(existing().memberId))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(programId)
+        && (
+          isAdmin() ||
+          (isTrainer() && existing().trainerId == request.auth.uid && isAssignedTrainerFor(existing().memberId))
+        );
+    }
+
+    // 8. Antrenör Geri Bildirimleri (/trainerFeedback/{feedbackId})
+    match /trainerFeedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.memberId == request.auth.uid) ||
+        (isTrainer() && resource.data.trainerId == request.auth.uid && isAssignedTrainerFor(resource.data.memberId))
+      );
+      allow list: if isAdmin() ||
+        (isTrainer() && resource.data.trainerId == request.auth.uid) ||
+        (isSignedIn() && resource.data.memberId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(feedbackId)
+        && isValidTrainerFeedback(incoming())
+        && incoming().createdAt == request.time
+        && incoming().memberRead == false
+        && (
+          isAdmin() ||
+          (isTrainer() && incoming().trainerId == request.auth.uid && isAssignedTrainerFor(incoming().memberId))
+        );
+      allow update: if isSignedIn()
+        && isValidId(feedbackId)
+        && isValidTrainerFeedback(incoming())
+        && incoming().memberId == existing().memberId
+        && incoming().trainerId == existing().trainerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (isTrainer()
+            && existing().trainerId == request.auth.uid
+            && isAssignedTrainerFor(existing().memberId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['topic', 'rating', 'message', 'relatedDate', 'updatedAt'])) ||
+          (existing().memberId == request.auth.uid
+            && incoming().memberRead == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberRead', 'updatedAt']))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(feedbackId)
+        && (
+          isAdmin() ||
+          (isTrainer() && existing().trainerId == request.auth.uid && isAssignedTrainerFor(existing().memberId))
+        );
+    }
+
+    // 8b. Antrenör İlerleme ve Ölçüm Notları (/trainerProgressNotes/{noteId})
+    match /trainerProgressNotes/{noteId} {
+      allow get: if isValidId(noteId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.memberId == request.auth.uid && resource.data.visibility == 'shared') ||
+        (isTrainer() && resource.data.trainerId == request.auth.uid && isAssignedTrainerFor(resource.data.memberId))
+      );
+      allow list: if isAdmin() ||
+        (isTrainer() && resource.data.trainerId == request.auth.uid) ||
+        (isSignedIn() && resource.data.memberId == request.auth.uid && resource.data.visibility == 'shared');
+      allow create: if isSignedIn()
+        && isValidId(noteId)
+        && isValidTrainerProgressNote(incoming())
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (isTrainer() && incoming().trainerId == request.auth.uid && isAssignedTrainerFor(incoming().memberId))
+        );
+      allow update: if isSignedIn()
+        && isValidId(noteId)
+        && isValidTrainerProgressNote(incoming())
+        && incoming().memberId == existing().memberId
+        && incoming().trainerId == existing().trainerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (isTrainer() && existing().trainerId == request.auth.uid && isAssignedTrainerFor(existing().memberId))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(noteId)
+        && (
+          isAdmin() ||
+          (isTrainer() && existing().trainerId == request.auth.uid && isAssignedTrainerFor(existing().memberId))
+        );
+    }
+
+    // 9. Birebir Antrenman Randevuları (/trainingAppointments/{appointmentId})
+    match /trainingAppointments/{appointmentId} {
+      allow get: if isValidId(appointmentId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.memberId == request.auth.uid) ||
+        (isTrainer() && resource.data.trainerId == request.auth.uid && isAssignedTrainerFor(resource.data.memberId))
+      );
+      allow list: if isAdmin() ||
+        (isTrainer() && resource.data.trainerId == request.auth.uid) ||
+        (isSignedIn() && resource.data.memberId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(appointmentId)
+        && isValidTrainingAppointment(incoming())
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (isTrainer()
+            && incoming().trainerId == request.auth.uid
+            && incoming().requestedBy == 'antrenor'
+            && incoming().status in ['beklemede', 'onaylandı']
+            && isAssignedTrainerFor(incoming().memberId)) ||
+          (incoming().memberId == request.auth.uid
+            && incoming().requestedBy == 'uye'
+            && incoming().status == 'beklemede'
+            && exists(/databases/$(database)/documents/trainerAssignments/$(request.auth.uid))
+            && get(/databases/$(database)/documents/trainerAssignments/$(request.auth.uid)).data.trainerId == incoming().trainerId
+            && get(/databases/$(database)/documents/trainerAssignments/$(request.auth.uid)).data.status == 'aktif')
+        );
+      allow update: if isSignedIn()
+        && isValidId(appointmentId)
+        && isValidTrainingAppointment(incoming())
+        && incoming().memberId == existing().memberId
+        && incoming().trainerId == existing().trainerId
+        && incoming().requestedBy == existing().requestedBy
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (isTrainer()
+            && existing().trainerId == request.auth.uid
+            && isAssignedTrainerFor(existing().memberId)
+            && !(existing().status in ['tamamlandı', 'iptal edildi'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['appointmentDate', 'appointmentTime', 'timezone', 'durationMin', 'focusArea', 'notes', 'rescheduledFrom', 'cancelReason', 'status', 'updatedAt'])) ||
+          (existing().memberId == request.auth.uid
+            && !(existing().status in ['tamamlandı', 'iptal edildi'])
+            && (
+              (incoming().status == 'iptal edildi'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelReason', 'updatedAt'])) ||
+              (incoming().status == 'beklemede'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['appointmentDate', 'appointmentTime', 'timezone', 'rescheduledFrom', 'status', 'updatedAt']))
+            ))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(appointmentId)
+        && (
+          isAdmin() ||
+          (isTrainer() && existing().trainerId == request.auth.uid && isAssignedTrainerFor(existing().memberId))
+        );
+    }
+
+    // Şema Doğrulama: Yönetici Veri Yedekleme Kaydı (/adminBackups/{backupId})
+    function isValidAdminBackup(data, backupId) {
+      return data.keys().hasAll(['backupId', 'createdBy', 'createdByName', 'scope', 'totalRecords', 'checksum', 'createdAt'])
+        && data.keys().hasOnly(['backupId', 'createdBy', 'createdByName', 'scope', 'totalRecords', 'checksum', 'notes', 'createdAt'])
+        && data.backupId is string && data.backupId == backupId && isValidId(data.backupId)
+        && data.createdBy is string && data.createdBy == request.auth.uid && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
+        && data.scope is string && data.scope in ['full-snapshot', 'memberships-payments', 'workouts-analytics']
+        && data.totalRecords is int && data.totalRecords >= 0 && data.totalRecords <= 1000000
+        && data.checksum is string && data.checksum.size() >= 4 && data.checksum.size() <= 64
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 240))
+        && data.createdAt == request.time;
+    }
+
+    // 10. Yönetici Veri Yedekleme Geçmişi (/adminBackups/{backupId})
+    match /adminBackups/{backupId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(backupId)
+        && isValidAdminBackup(incoming(), backupId);
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(backupId);
+    }
+
+    // 11. Haftalık Topluluk Liderlik Tablosu & Takipçi İstatistikleri (/communityStats/{userId})
+    match /communityStats/{userId} {
+      allow get: if isValidId(userId) && (resource.data.isPublic == true || isOwner(userId) || isAdmin());
+      allow list: if resource.data.isPublic == true || isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidCommunityStats(incoming(), userId)
+        && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().followersCount == 0) ||
+          (userId != request.auth.uid
+            && incoming().followersCount == 1
+            && !exists(/databases/$(database)/documents/users/$(request.auth.uid)/following/$(userId))
+            && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/following/$(userId)))
+        );
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidCommunityStats(incoming(), userId)
+        && incoming().userId == existing().userId
+        && (
+          isAdmin() ||
+          (isOwner(userId)
+            && incoming().followersCount == existing().followersCount
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'weeklyScore', 'weeklySessions', 'publishedRoutinesCount', 'totalLikes', 'isPublic', 'updatedAt'])) ||
+          isAtomicFollowIncrement(userId) ||
+          isAtomicFollowDecrement(userId)
+        );
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+    }
+
+    // 12. Rutin Raporlama ve Moderasyon Kuyruğu (/routineReports/{reportId})
+    match /routineReports/{reportId} {
+      allow get: if isValidId(reportId) && (isAdmin() || (isSignedIn() && resource.data.reporterId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.reporterId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(reportId)
+        && isValidRoutineReport(incoming())
+        && incoming().reporterId == request.auth.uid
+        && incoming().status == 'inceleniyor'
+        && incoming().createdAt == request.time
+        && !('resolution' in incoming())
+        && !('reviewedBy' in incoming())
+        && !('reviewNote' in incoming())
+        && !('reviewedAt' in incoming())
+        && exists(/databases/$(database)/documents/sharedRoutines/$(incoming().routineId));
+      allow update: if isAdmin()
+        && isValidId(reportId)
+        && isValidRoutineReport(incoming())
+        && incoming().routineId == existing().routineId
+        && incoming().reporterId == existing().reporterId
+        && incoming().reason == existing().reason
+        && incoming().createdAt == existing().createdAt
+        && incoming().reviewedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolution', 'reviewedBy', 'reviewNote', 'reviewedAt']);
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    // 13. Yönetici Denetim Kaydı Günlüğü (/adminAuditLogs/{logId}) - Değiştirilemez ve silinemez.
+    match /adminAuditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(logId)
+        && isValidAdminAuditLog(incoming())
+        && incoming().actorId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Yardımcı Fonksiyon: Ay anahtarının YYYY-AA biçiminde olduğunu doğrular.
+    function isValidMonthKey(monthKey) {
+      return monthKey is string && monthKey.size() == 7 && monthKey.matches('^[0-9]{4}-[0-9]{2}$');
+    }
+
+    // Şema Doğrulama: Aylık Salon Meydan Okuması (/monthlyChallenges/{challengeId})
+    function isValidMonthlyChallenge(data, challengeId) {
+      return data.keys().hasAll(['challengeId', 'monthKey', 'title', 'description', 'metricType', 'targetValue', 'unitLabel', 'badgeId', 'badgeTitle', 'badgeTier', 'participantsCount', 'completedCount', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['challengeId', 'monthKey', 'title', 'description', 'metricType', 'targetValue', 'unitLabel', 'badgeId', 'badgeTitle', 'badgeTier', 'participantsCount', 'completedCount', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.challengeId is string && data.challengeId == challengeId && isValidId(data.challengeId)
+        && isValidMonthKey(data.monthKey)
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 120
+        && data.description is string && data.description.size() >= 5 && data.description.size() <= 300
+        && data.metricType is string && data.metricType in ['gym_days', 'volume_kg', 'workout_sessions', 'active_minutes']
+        && data.targetValue is number && data.targetValue >= 1 && data.targetValue <= 1000000
+        && data.unitLabel is string && data.unitLabel.size() >= 1 && data.unitLabel.size() <= 24
+        && data.badgeId is string && isValidId(data.badgeId) && data.badgeId.size() >= 2 && data.badgeId.size() <= 64
+        && data.badgeTitle is string && data.badgeTitle.size() >= 2 && data.badgeTitle.size() <= 80
+        && data.badgeTier is string && data.badgeTier in ['bronz', 'gumus', 'altin']
+        && data.participantsCount is int && data.participantsCount >= 0 && data.participantsCount <= 1000000
+        && data.completedCount is int && data.completedCount >= 0 && data.completedCount <= data.participantsCount
+        && data.isActive is bool
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Aylık Challenge Katılımcısı (/monthlyChallenges/{challengeId}/participants/{userId})
+    function isValidChallengeParticipant(data, challengeId, userId) {
+      return data.keys().hasAll(['challengeId', 'userId', 'displayName', 'monthKey', 'currentValue', 'targetValue', 'progressPct', 'isCompleted', 'badgeTitle', 'badgeTier', 'cheersCount', 'joinedAt', 'updatedAt'])
+        && data.keys().hasOnly(['challengeId', 'userId', 'displayName', 'monthKey', 'currentValue', 'targetValue', 'progressPct', 'isCompleted', 'badgeTitle', 'badgeTier', 'cheersCount', 'joinedAt', 'completedAt', 'updatedAt'])
+        && data.challengeId is string && data.challengeId == challengeId && isValidId(data.challengeId)
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && isValidMonthKey(data.monthKey)
+        && data.currentValue is number && data.currentValue >= 0 && data.currentValue <= 2000000
+        && data.targetValue is number && data.targetValue >= 1 && data.targetValue <= 1000000
+        && data.progressPct is int && data.progressPct >= 0 && data.progressPct <= 100
+        && data.isCompleted is bool
+        && data.badgeTitle is string && data.badgeTitle.size() >= 2 && data.badgeTitle.size() <= 80
+        && data.badgeTier is string && data.badgeTier in ['bronz', 'gumus', 'altin']
+        && data.cheersCount is int && data.cheersCount >= 0 && data.cheersCount <= 1000000
+        && data.joinedAt is timestamp
+        && (!('completedAt' in data) || data.completedAt is timestamp)
+        && data.updatedAt == request.time;
+    }
+
+    // Şema Doğrulama: Mikro Topluluk Katılımcı Desteği (/monthlyChallenges/{challengeId}/participants/{userId}/cheers/{senderId})
+    function isValidChallengeCheer(data, challengeId, targetUserId, senderId) {
+      return data.keys().hasAll(['challengeId', 'targetUserId', 'senderId', 'senderName', 'createdAt'])
+        && data.keys().hasOnly(['challengeId', 'targetUserId', 'senderId', 'senderName', 'createdAt'])
+        && data.challengeId is string && data.challengeId == challengeId && isValidId(data.challengeId)
+        && data.targetUserId is string && data.targetUserId == targetUserId && isValidId(data.targetUserId)
+        && data.senderId is string && data.senderId == senderId && data.senderId == request.auth.uid && isValidId(data.senderId)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100
+        && data.createdAt == request.time;
+    }
+
+    function isAtomicChallengeJoin(challengeId) {
+      return existing().isActive == true
+        && incoming().diff(existing()).affectedKeys().hasOnly(['participantsCount', 'completedCount', 'updatedAt'])
+        && incoming().participantsCount == existing().participantsCount + 1
+        && !exists(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(request.auth.uid))
+        && (
+          (getAfter(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(request.auth.uid)).data.isCompleted == true
+            && incoming().completedCount == existing().completedCount + 1) ||
+          (getAfter(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(request.auth.uid)).data.isCompleted == false
+            && incoming().completedCount == existing().completedCount)
+        );
+    }
+
+    function isAtomicChallengeLeave(challengeId) {
+      return existing().participantsCount > 0
+        && incoming().diff(existing()).affectedKeys().hasOnly(['participantsCount', 'completedCount', 'updatedAt'])
+        && incoming().participantsCount == existing().participantsCount - 1
+        && exists(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(request.auth.uid))
+        && !existsAfter(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(request.auth.uid))
+        && (
+          (get(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(request.auth.uid)).data.isCompleted == true
+            && existing().completedCount > 0
+            && incoming().completedCount == existing().completedCount - 1) ||
+          (get(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(request.auth.uid)).data.isCompleted == false
+            && incoming().completedCount == existing().completedCount)
+        );
+    }
+
+    function isAtomicChallengeCompletionSync(challengeId) {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['completedCount', 'updatedAt'])
+        && incoming().completedCount == existing().completedCount + 1
+        && exists(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(request.auth.uid))
+        && get(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(request.auth.uid)).data.isCompleted == false
+        && getAfter(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(request.auth.uid)).data.isCompleted == true;
+    }
+
+    function isAtomicChallengeCheerIncrement(challengeId, targetUserId) {
+      return targetUserId != request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['cheersCount', 'updatedAt'])
+        && incoming().cheersCount == existing().cheersCount + 1
+        && !exists(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(targetUserId)/cheers/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(targetUserId)/cheers/$(request.auth.uid));
+    }
+
+    // 14. Aylık Meydan Okumalar & Mikro Topluluk (/monthlyChallenges/{challengeId})
+    match /monthlyChallenges/{challengeId} {
+      allow get: if isValidId(challengeId);
+      allow list: if resource.data.isActive == true || isAdmin() || isTrainer();
+      allow create: if isSignedIn()
+        && isValidId(challengeId)
+        && isValidMonthlyChallenge(incoming(), challengeId)
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (challengeId.matches('^[0-9]{4}-[0-9]{2}_(days12|volume10t|sessions8|minutes450)$')
+            && incoming().participantsCount == 1
+            && incoming().completedCount in [0, 1]
+            && incoming().isActive == true
+            && existsAfter(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(request.auth.uid)))
+        );
+      allow update: if isSignedIn()
+        && isValidId(challengeId)
+        && isValidMonthlyChallenge(incoming(), challengeId)
+        && incoming().challengeId == existing().challengeId
+        && incoming().monthKey == existing().monthKey
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          isAtomicChallengeJoin(challengeId) ||
+          isAtomicChallengeLeave(challengeId) ||
+          isAtomicChallengeCompletionSync(challengeId)
+        );
+      allow delete: if isAdmin() && isValidId(challengeId);
+
+      match /participants/{userId} {
+        allow get: if isValidId(challengeId) && isValidId(userId);
+        allow list: if resource.data.challengeId == challengeId;
+        allow create: if isOwner(userId)
+          && isValidId(challengeId)
+          && isValidId(userId)
+          && isValidChallengeParticipant(incoming(), challengeId, userId)
+          && incoming().userId == request.auth.uid
+          && incoming().cheersCount == 0
+          && incoming().joinedAt == request.time
+          && (!('completedAt' in incoming()) || incoming().completedAt == request.time)
+          && (
+            exists(/databases/$(database)/documents/monthlyChallenges/$(challengeId)) ||
+            existsAfter(/databases/$(database)/documents/monthlyChallenges/$(challengeId))
+          );
+        allow update: if isSignedIn()
+          && isValidId(challengeId)
+          && isValidId(userId)
+          && isValidChallengeParticipant(incoming(), challengeId, userId)
+          && incoming().challengeId == existing().challengeId
+          && incoming().userId == existing().userId
+          && incoming().monthKey == existing().monthKey
+          && incoming().joinedAt == existing().joinedAt
+          && (
+            isAdmin() ||
+            (isOwner(userId)
+              && incoming().cheersCount == existing().cheersCount
+              && (!existing().isCompleted || incoming().isCompleted == true)
+              && (!('completedAt' in existing()) || incoming().completedAt == existing().completedAt)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'currentValue', 'progressPct', 'isCompleted', 'completedAt', 'updatedAt'])) ||
+            isAtomicChallengeCheerIncrement(challengeId, userId)
+          );
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(challengeId) && isValidId(userId);
+
+        match /cheers/{senderId} {
+          allow get: if isValidId(challengeId) && isValidId(userId) && isValidId(senderId);
+          allow list: if isSignedIn() && resource.data.challengeId == challengeId && resource.data.targetUserId == userId;
+          allow create: if isOwner(senderId)
+            && senderId != userId
+            && isValidId(challengeId)
+            && isValidId(userId)
+            && isValidId(senderId)
+            && isValidChallengeCheer(incoming(), challengeId, userId, senderId)
+            && exists(/databases/$(database)/documents/monthlyChallenges/$(challengeId)/participants/$(userId));
+          allow update: if false;
+          allow delete: if (isOwner(senderId) || isOwner(userId) || isAdmin()) && isValidId(challengeId) && isValidId(userId) && isValidId(senderId);
+        }
+      }
     }
   }
 }
-

@@ -1,111 +1,245 @@
-import React, { useState, useEffect } from 'react';
-import type { User } from 'firebase/auth';
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { Check, ArrowLeft } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import {
+  doc,
+  getDoc,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import { ArrowLeft } from 'lucide-react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { db } from './firebase';
+import { useAuth } from './contexts/AuthContext';
+import KvkkPolicyModal from './components/legal/KvkkPolicyModal';
+import PreRegStepsCard from './components/prereg/PreRegStepsCard';
+import PreRegSuccessCard from './components/prereg/PreRegSuccessCard';
+import PreRegForm from './components/prereg/PreRegForm';
+import type { GoalId, LevelType, SupportedTimezone } from './types/fitness';
+import {
+  PreRegistrationFormSchema,
+  type PreRegistrationFormValues,
+} from '../shared/schemas/workoutSchemas';
+import {
+  formatAppointmentDisplayLabel,
+  reserveAppointmentSlot,
+} from './services/appointmentCalendarService';
+import {
+  addDaysToDateStr,
+  getTurkeyDateStr,
+  getTurkeyTimeStr,
+} from './utils/membershipHelpers';
 
-type GoalId = 'baslangic' | 'kilo-verme' | 'kas-gelistirme' | 'form-koruma';
-type LevelType = 'Başlangıç' | 'Orta' | 'İleri';
-
-const GOALS: { id: GoalId; label: string }[] = [
-  { id: 'baslangic', label: 'Spora Yeni Başlıyorum' },
-  { id: 'kilo-verme', label: 'Yağ Yakımı & Kondisyon' },
-  { id: 'kas-gelistirme', label: 'Kas Gelişimi & Kuvvet' },
-  { id: 'form-koruma', label: 'Form Koruma & Zindelik' },
-];
-
-interface PreRegistrationPageProps {
-  currentUser: User | null;
-  userRole?: 'kullanici' | 'yonetici';
-  selectedGoal: GoalId;
-  selectedLevel: LevelType;
-  profileHeightCm: number;
-  profileWeightKg: number;
-  profileWeeklyDays: number;
-  onSelectGoal: (goal: GoalId) => void;
-  onSelectLevel: (level: LevelType) => void;
-  onGoHome: () => void;
-}
-
-export default function PreRegistrationPage({
-  currentUser,
-  userRole = 'kullanici',
-  selectedGoal,
-  selectedLevel,
-  profileHeightCm,
-  profileWeightKg,
-  profileWeeklyDays,
-  onSelectGoal,
-  onSelectLevel,
-  onGoHome,
-}: PreRegistrationPageProps) {
-  const [fullName, setFullName] = useState(currentUser?.displayName || '');
-  const [phone, setPhone] = useState('');
-  const [email, setEmail] = useState(currentUser?.email || '');
-  const [preferredTime, setPreferredTime] = useState('Akşam (18:00 - 21:00)');
-  const [formSubmitted, setFormSubmitted] = useState(false);
+export default function PreRegistrationPage() {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const {
+    currentUser,
+    selectedGoal,
+    selectedLevel,
+    profileHeightCm,
+    profileWeightKg,
+    profileWeeklyDays,
+    handleSelectGoal,
+    setSelectedLevel,
+  } = useAuth();
+  const [showKvkkDetails, setShowKvkkDetails] = useState(false);
   const [formError, setFormError] = useState('');
-  const [savingAppointment, setSavingAppointment] = useState(false);
+
+  const initialDate =
+    getTurkeyTimeStr() >= '19:00'
+      ? addDaysToDateStr(getTurkeyDateStr(), 1)
+      : getTurkeyDateStr();
+  const [appointmentDate, setAppointmentDate] = useState<string>(initialDate);
+  const [appointmentSlot, setAppointmentSlot] = useState<string>('18:00');
+  const [timezone, setTimezone] = useState<SupportedTimezone>('Europe/Istanbul');
+
+  const [submittedSummary, setSubmittedSummary] = useState<{
+    fullName: string;
+    phone: string;
+    goal: GoalId;
+    level: LevelType;
+    scheduledLabel: string;
+  } | null>(null);
+
+  const {
+    register,
+    handleSubmit,
+    setValue,
+    getValues,
+    formState: { errors, isSubmitting },
+  } = useForm<PreRegistrationFormValues>({
+    resolver: zodResolver(PreRegistrationFormSchema),
+    defaultValues: {
+      fullName: currentUser?.displayName || '',
+      phone: '',
+      email: currentUser?.email || '',
+      goal: selectedGoal,
+      level: selectedLevel,
+      preferredTime: formatAppointmentDisplayLabel(
+        initialDate,
+        '18:00',
+        'Europe/Istanbul'
+      ),
+      appointmentDate: initialDate,
+      appointmentSlot: '18:00',
+      timezone: 'Europe/Istanbul',
+      kvkkConsent: false,
+    },
+  });
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
   useEffect(() => {
+    const label = formatAppointmentDisplayLabel(
+      appointmentDate,
+      appointmentSlot,
+      timezone
+    ).slice(0, 100);
+    setValue('appointmentDate', appointmentDate);
+    setValue('appointmentSlot', appointmentSlot);
+    setValue('timezone', timezone);
+    setValue('preferredTime', label, { shouldValidate: true });
+  }, [appointmentDate, appointmentSlot, timezone, setValue]);
+
+  useEffect(() => {
     if (currentUser) {
-      if (!fullName && currentUser.displayName) setFullName(currentUser.displayName);
-      if (!email && currentUser.email) setEmail(currentUser.email);
-    }
-  }, [currentUser]);
-
-  const handleFormSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmedName = fullName.trim().slice(0, 100);
-    const trimmedPhone = phone.trim().slice(0, 30);
-    const trimmedEmail = email.trim().slice(0, 120);
-
-    if (!trimmedName || trimmedPhone.length < 5) {
-      setFormError('Lütfen ad soyad ve geçerli bir telefon numarası girin.');
-      return;
-    }
-    setFormError('');
-
-    if (currentUser) {
-      setSavingAppointment(true);
-      const appointmentId = `apt_${Date.now()}`;
-      const docPath = `users/${currentUser.uid}/appointments/${appointmentId}`;
-      try {
-        await setDoc(doc(db, 'users', currentUser.uid, 'appointments', appointmentId), {
-          userId: currentUser.uid,
-          fullName: trimmedName,
-          phone: trimmedPhone,
-          email: trimmedEmail,
-          goal: selectedGoal,
-          level: selectedLevel,
-          preferredTime: preferredTime.slice(0, 60),
-          status: 'onay bekliyor',
-          createdAt: serverTimestamp(),
-        });
-
-        await setDoc(doc(db, 'users', currentUser.uid), {
-          userId: currentUser.uid,
-          displayName: trimmedName,
-          rol: userRole,
-          goal: selectedGoal,
-          level: selectedLevel,
-          heightCm: profileHeightCm,
-          weightKg: profileWeightKg,
-          weeklyDays: profileWeeklyDays,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, docPath);
-      } finally {
-        setSavingAppointment(false);
+      if (!getValues('fullName') && currentUser.displayName) {
+        setValue('fullName', currentUser.displayName);
+      }
+      if (!getValues('email') && currentUser.email) {
+        setValue('email', currentUser.email);
       }
     }
+  }, [currentUser, getValues, setValue]);
 
-    setFormSubmitted(true);
+  useEffect(() => {
+    setValue('goal', selectedGoal);
+  }, [selectedGoal, setValue]);
+
+  useEffect(() => {
+    setValue('level', selectedLevel);
+  }, [selectedLevel, setValue]);
+
+  const onSubmit = async (data: PreRegistrationFormValues) => {
+    setFormError('');
+
+    const scheduledLabel = formatAppointmentDisplayLabel(
+      appointmentDate,
+      appointmentSlot,
+      timezone
+    ).slice(0, 100);
+
+    let reservedSlotId: string;
+    try {
+      reservedSlotId = await reserveAppointmentSlot({
+        slotType: 'tour',
+        date: appointmentDate,
+        time: appointmentSlot,
+      });
+    } catch (slotErr) {
+      setFormError(
+        slotErr instanceof Error
+          ? slotErr.message
+          : t('preReg.slotFullErr')
+      );
+      return;
+    }
+
+    if (currentUser) {
+      const appointmentId = `apt_${Date.now()}`;
+      try {
+        await setDoc(
+          doc(db, 'users', currentUser.uid, 'appointments', appointmentId),
+          {
+            userId: currentUser.uid,
+            fullName: data.fullName,
+            phone: data.phone,
+            email: data.email,
+            goal: data.goal,
+            level: data.level,
+            preferredTime: scheduledLabel,
+            appointmentDate,
+            appointmentSlot,
+            timezone,
+            slotId: reservedSlotId,
+            status: 'onay bekliyor',
+            createdAt: serverTimestamp(),
+          }
+        );
+
+        const userRef = doc(db, 'users', currentUser.uid);
+        const userSnap = await getDoc(userRef);
+        if (userSnap.exists()) {
+          await updateDoc(userRef, {
+            displayName: data.fullName,
+            goal: data.goal,
+            level: data.level,
+            kvkkConsent: true,
+            kvkkConsentAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(userRef, {
+            userId: currentUser.uid,
+            displayName: data.fullName,
+            goal: data.goal,
+            level: data.level,
+            heightCm: profileHeightCm,
+            weightKg: profileWeightKg,
+            weeklyDays: profileWeeklyDays,
+            kvkkConsent: true,
+            kvkkConsentAt: serverTimestamp(),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        setSubmittedSummary({
+          fullName: data.fullName,
+          phone: data.phone,
+          goal: data.goal,
+          level: data.level,
+          scheduledLabel,
+        });
+      } catch (error) {
+        console.error('Member appointment save error:', error);
+        setFormError(t('preReg.memberSaveErr'));
+      }
+      return;
+    }
+
+    const publicAppointmentId = `pub_apt_${Date.now()}`;
+    try {
+      await setDoc(doc(db, 'publicAppointments', publicAppointmentId), {
+        fullName: data.fullName,
+        phone: data.phone,
+        email: data.email,
+        goal: data.goal,
+        level: data.level,
+        preferredTime: scheduledLabel,
+        appointmentDate,
+        appointmentSlot,
+        timezone,
+        slotId: reservedSlotId,
+        status: 'onay bekliyor',
+        createdAt: serverTimestamp(),
+      });
+      setSubmittedSummary({
+        fullName: data.fullName,
+        phone: data.phone,
+        goal: data.goal,
+        level: data.level,
+        scheduledLabel,
+      });
+    } catch (error) {
+      console.error('Public appointment save error:', error);
+      setFormError(t('preReg.publicSaveErr'));
+    }
   };
 
   return (
@@ -114,223 +248,79 @@ export default function PreRegistrationPage({
         <div className="mb-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-white/[0.08] pb-6">
           <div>
             <p className="text-xs font-medium text-[#00ff66] mb-1.5">
-              Akın Fitness Salonu · Ön Kayıt ve Salon Turu
+              {t('preReg.eyebrow')}
             </p>
             <h1 className="font-display text-3xl sm:text-4xl font-bold text-[#e2e8f0] tracking-wide">
-              Ücretsiz Salon Turu ve Ön Kayıt Başvurusu
+              {t('preReg.title')}
             </h1>
             <p className="text-sm text-[#94a3b8] mt-1">
-              Bilgilerini paylaş, eğitmenimiz seninle iletişime geçerek birebir salon tanıtımı ve ekipman deneme seansı planlasın.
+              {t('preReg.subtitle')}
             </p>
           </div>
           <button
             type="button"
-            onClick={onGoHome}
+            onClick={() => navigate('/')}
             className="px-4 py-2.5 text-xs font-semibold bg-[#1a1d20] text-[#e2e8f0] border border-white/[0.1] rounded-lg hover:border-[#00ff66] transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 self-start sm:self-auto"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Ana Sayfaya Dön</span>
+            <span>{t('common.backHome')}</span>
           </button>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
-          <div className="lg:col-span-5 bg-[#1a1d20] border border-white/[0.08] rounded-xl p-7">
-            <p className="text-xs font-medium text-[#00ff66] mb-2">
-              Nasıl İşliyor?
-            </p>
-            <h2 className="font-display text-2xl font-bold text-[#e2e8f0] tracking-wide mb-3">
-              Spora Güvenle Başlaman İçin 3 Adım
-            </h2>
-            <p className="text-[#94a3b8] text-sm leading-relaxed mb-6">
-              Ön kayıt formunu doldurduğunda ekibimiz seninle iletişime geçerek müsait olduğun bir gün için birebir salon tanıtımı ve ekipman deneme seansı planlar.
-            </p>
-
-            <div className="space-y-3 text-sm text-[#e2e8f0]/90 pt-4 border-t border-white/[0.08]">
-              <p>1. Hedefini ve mevcut spor seviyeni paylaş</p>
-              <p>2. Eğitmenimizle salonu ve aletleri yerinde incele</p>
-              <p>3. Sana özel başlangıç rotanla güvenle spora başla</p>
-            </div>
-          </div>
+          <PreRegStepsCard onGoToMembership={() => navigate('/uyelik')} />
 
           <div className="lg:col-span-7">
             <div className="bg-[#1a1d20] border border-white/[0.08] rounded-xl p-7 sm:p-9">
-              {formSubmitted ? (
-                <div className="py-8 text-center space-y-4">
-                  <div className="w-12 h-12 rounded-full bg-[#00ff66]/15 text-[#00ff66] flex items-center justify-center mx-auto">
-                    <Check className="w-6 h-6" />
-                  </div>
-                  <h3 className="text-2xl font-bold text-[#e2e8f0]">
-                    Ön Kayıt Talebin Alındı, {fullName}!
-                  </h3>
-                  <p className="text-[#94a3b8] text-sm sm:text-base max-w-md mx-auto">
-                    Seçtiğin <strong className="text-[#e2e8f0]">{GOALS.find((g) => g.id === selectedGoal)?.label}</strong> hedefi ve <strong className="text-[#e2e8f0]">{selectedLevel}</strong> seviyesine uygun tanıtım seansını planlamak için <span className="tabular-nums text-[#e2e8f0]">{phone}</span> numarasından seninle iletişime geçeceğiz.
-                  </p>
-                  <div className="pt-4 flex flex-wrap items-center justify-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFormSubmitted(false);
-                        setPhone('');
-                      }}
-                      className="px-5 py-2.5 text-xs font-semibold bg-[#121416] text-[#e2e8f0] border border-white/[0.1] rounded-lg hover:border-[#00ff66] transition-colors cursor-pointer"
-                    >
-                      Yeni Bir Başvuru Oluştur
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onGoHome}
-                      className="px-5 py-2.5 text-xs font-semibold bg-[#00ff66] text-[#121416] rounded-lg hover:bg-[#10b981] transition-colors cursor-pointer"
-                    >
-                      Ana Sayfaya Dön
-                    </button>
-                  </div>
-                </div>
+              {submittedSummary ? (
+                <PreRegSuccessCard
+                  fullName={submittedSummary.fullName}
+                  phone={submittedSummary.phone}
+                  goal={submittedSummary.goal}
+                  level={submittedSummary.level}
+                  scheduledLabel={submittedSummary.scheduledLabel}
+                  onReset={() => {
+                    setSubmittedSummary(null);
+                    setValue('phone', '');
+                    setValue('kvkkConsent', false);
+                    setFormError('');
+                  }}
+                  onGoHome={() => navigate('/')}
+                />
               ) : (
-                <form onSubmit={handleFormSubmit} className="space-y-5" noValidate>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-                    <div>
-                      <label
-                        htmlFor="preReg-fullName"
-                        className="block text-xs font-medium text-[#e2e8f0] mb-2"
-                      >
-                        Adınız ve Soyadınız *
-                      </label>
-                      <input
-                        id="preReg-fullName"
-                        type="text"
-                        required
-                        value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
-                        placeholder="Örn: Mert Demir"
-                        className="w-full px-4 py-3 rounded-lg bg-[#121416] border border-white/[0.1] text-[#e2e8f0] placeholder-[#94a3b8]/50 text-sm focus:outline-none focus:border-[#00ff66]"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="preReg-phone"
-                        className="block text-xs font-medium text-[#e2e8f0] mb-2"
-                      >
-                        Telefon Numaranız *
-                      </label>
-                      <input
-                        id="preReg-phone"
-                        type="tel"
-                        required
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder="05XX XXX XX XX"
-                        className="w-full px-4 py-3 rounded-lg bg-[#121416] border border-white/[0.1] text-[#e2e8f0] placeholder-[#94a3b8]/50 text-sm focus:outline-none focus:border-[#00ff66] tabular-nums"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-                    <div>
-                      <label
-                        htmlFor="preReg-goalSelect"
-                        className="block text-xs font-medium text-[#e2e8f0] mb-2"
-                      >
-                        Öncelikli Spor Hedefiniz
-                      </label>
-                      <select
-                        id="preReg-goalSelect"
-                        value={selectedGoal}
-                        onChange={(e) => onSelectGoal(e.target.value as GoalId)}
-                        className="w-full px-4 py-3 rounded-lg bg-[#121416] border border-white/[0.1] text-[#e2e8f0] text-sm focus:outline-none focus:border-[#00ff66]"
-                      >
-                        {GOALS.map((g) => (
-                          <option key={g.id} value={g.id}>
-                            {g.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="preReg-levelSelect"
-                        className="block text-xs font-medium text-[#e2e8f0] mb-2"
-                      >
-                        Mevcut Deneyim Seviyeniz
-                      </label>
-                      <select
-                        id="preReg-levelSelect"
-                        value={selectedLevel}
-                        onChange={(e) =>
-                          onSelectLevel(e.target.value as LevelType)
-                        }
-                        className="w-full px-4 py-3 rounded-lg bg-[#121416] border border-white/[0.1] text-[#e2e8f0] text-sm focus:outline-none focus:border-[#00ff66]"
-                      >
-                        <option value="Başlangıç">Başlangıç (İlk Kez / Yeni)</option>
-                        <option value="Orta">Orta (Ara Sıra Spor Yapan)</option>
-                        <option value="İleri">İleri (Düzenli Antrenman Yapan)</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-                    <div>
-                      <label
-                        htmlFor="preReg-email"
-                        className="block text-xs font-medium text-[#e2e8f0] mb-2"
-                      >
-                        E-Posta Adresiniz (İsteğe Bağlı)
-                      </label>
-                      <input
-                        id="preReg-email"
-                        type="email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="ornek@eposta.com"
-                        className="w-full px-4 py-3 rounded-lg bg-[#121416] border border-white/[0.1] text-[#e2e8f0] placeholder-[#94a3b8]/50 text-sm focus:outline-none focus:border-[#00ff66]"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="preReg-timeSelect"
-                        className="block text-xs font-medium text-[#e2e8f0] mb-2"
-                      >
-                        Tercih Ettiğiniz Ziyaret Saati
-                      </label>
-                      <select
-                        id="preReg-timeSelect"
-                        value={preferredTime}
-                        onChange={(e) => setPreferredTime(e.target.value)}
-                        className="w-full px-4 py-3 rounded-lg bg-[#121416] border border-white/[0.1] text-[#e2e8f0] text-sm focus:outline-none focus:border-[#00ff66]"
-                      >
-                        <option value="Sabah (08:00 - 12:00)">Sabah (08:00 - 12:00)</option>
-                        <option value="Öğleden Sonra (12:00 - 18:00)">Öğleden Sonra (12:00 - 18:00)</option>
-                        <option value="Akşam (18:00 - 21:00)">Akşam (18:00 - 21:00)</option>
-                        <option value="Hafta Sonu">Hafta Sonu</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  {formError && (
-                    <p className="text-xs text-amber-400 font-medium">
-                      {formError}
-                    </p>
-                  )}
-
-                  <div className="pt-2">
-                    <button
-                      type="submit"
-                      disabled={savingAppointment}
-                      className="w-full py-3.5 px-6 bg-[#00ff66] text-[#121416] font-semibold text-base rounded-lg hover:bg-[#10b981] transition-colors cursor-pointer disabled:opacity-60"
-                    >
-                      {savingAppointment
-                        ? 'Kaydediliyor...'
-                        : 'Ön Kayıt Oluştur ve Tanıtım Randevusu Al'}
-                    </button>
-                  </div>
-                </form>
+                <PreRegForm
+                  register={register}
+                  errors={errors}
+                  setValue={setValue}
+                  selectedGoal={selectedGoal}
+                  selectedLevel={selectedLevel}
+                  appointmentDate={appointmentDate}
+                  appointmentSlot={appointmentSlot}
+                  timezone={timezone}
+                  onSelectGoal={(goal) => void handleSelectGoal(goal)}
+                  onSelectLevel={setSelectedLevel}
+                  onChangeAppointmentDate={setAppointmentDate}
+                  onChangeAppointmentSlot={setAppointmentSlot}
+                  onChangeTimezone={setTimezone}
+                  onOpenKvkkModal={() => setShowKvkkDetails(true)}
+                  onGoToKvkk={() => navigate('/kvkk')}
+                  onSubmit={handleSubmit(onSubmit)}
+                  formError={formError}
+                  savingAppointment={isSubmitting}
+                />
               )}
             </div>
           </div>
         </div>
       </div>
+
+      <KvkkPolicyModal
+        isOpen={showKvkkDetails}
+        onClose={() => setShowKvkkDetails(false)}
+        onAccept={() => {
+          setValue('kvkkConsent', true, { shouldValidate: true });
+        }}
+      />
     </section>
   );
 }

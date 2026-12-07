@@ -1,116 +1,188 @@
+import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
-import { execSync } from 'child_process';
 import { fileURLToPath } from 'url';
-import usageStatusHandler from './api/ai/usage-status';
-import generateRoutineHandler from './api/ai/generate-routine';
+import { mountApiRoutes } from './api/_lib/router';
+import { injectRouteSeoIntoHtml } from './shared/seo/routeMeta';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const app = express();
-const PORT = Number(process.env.DEFAULT_APP_PORT || 3000);
-const distPath = path.join(__dirname, 'dist');
+// dist-server/server.js içinden çalıştırıldığında kök dizini doğru çöz
+const ROOT_DIR =
+  path.basename(__dirname) === 'dist-server'
+    ? path.resolve(__dirname, '..')
+    : __dirname;
+
+const PORT = Number(process.env.DEFAULT_APP_PORT || process.env.PORT || 3000);
+const isProduction = process.env.NODE_ENV === 'production';
+const distPath = path.join(ROOT_DIR, 'dist');
 const indexHtmlPath = path.join(distPath, 'index.html');
+const devIndexHtmlPath = path.join(ROOT_DIR, 'index.html');
+const faviconSvgPath = path.join(ROOT_DIR, 'public', 'favicon.svg');
 
-function ensureBuildExists() {
-  if (!fs.existsSync(indexHtmlPath)) {
-    console.log('Building production bundle...');
-    execSync('npx vite build', { stdio: 'inherit', cwd: __dirname });
-  }
+function resolveRequestOrigin(req: express.Request): string {
+  const host = req.get('host');
+  if (!host) return 'https://akinfitness.com';
+  const proto =
+    req.get('x-forwarded-proto')?.split(',')[0]?.trim() || req.protocol || 'https';
+  return `${proto}://${host}`;
 }
 
-let cachedHtml = '';
-let cachedMtimeMs = 0;
+async function startServer() {
+  const app = express();
 
-function buildInlinedHtml(): string {
-  ensureBuildExists();
-  const stat = fs.statSync(indexHtmlPath);
-  if (cachedHtml && stat.mtimeMs === cachedMtimeMs) {
-    return cachedHtml;
-  }
+  // Ortak güvenlik başlıkları (AI Studio iframe uyumu için X-Frame-Options yalnızca vercel.json'da tutulur)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(self), microphone=(), geolocation=(), payment=()'
+    );
+    next();
+  });
 
-  let html = fs.readFileSync(indexHtmlPath, 'utf-8');
-
-  html = html.replace(
-    /<link\s+[^>]*rel=["']stylesheet["'][^>]*href=["']\/?([^"']+)["'][^>]*>/gi,
-    (fullMatch, relHref: string) => {
-      const cssFile = path.join(distPath, relHref.replace(/^\//, ''));
-      if (fs.existsSync(cssFile)) {
-        const cssContent = fs.readFileSync(cssFile, 'utf-8');
-        return `<style>${cssContent}</style>`;
-      }
-      return fullMatch;
+  app.get(['/favicon.ico', '/favicon.svg'], (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+    if (fs.existsSync(faviconSvgPath)) {
+      res.type('image/svg+xml').sendFile(faviconSvgPath);
+      return;
     }
-  );
+    res.status(204).end();
+  });
 
-  let inlinedScripts = '';
-  html = html.replace(
-    /<script\s+[^>]*src=["']\/?([^"']+)["'][^>]*><\/script>/gi,
-    (fullMatch, relSrc: string) => {
-      if (relSrc.includes('_aistudio-iframe')) {
-        return fullMatch;
-      }
-      const jsFile = path.join(distPath, relSrc.replace(/^\//, ''));
-      if (fs.existsSync(jsFile)) {
-        const jsContent = fs
-          .readFileSync(jsFile, 'utf-8')
-          .replace(/<\/script/gi, '<\\/script')
-          .replace(/<\/head/gi, '<\\/head');
-        inlinedScripts += `<script type="module">${jsContent}</script>\n`;
-        return '';
-      }
-      return fullMatch;
-    }
+  app.use(
+    express.json({
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      },
+    })
   );
+  app.use(express.urlencoded({ extended: false }));
 
-  if (inlinedScripts) {
-    html = html.replace('</body>', () => `${inlinedScripts}</body>`);
+  // Tek merkezli API rotaları (Vercel /api/* ile birebir aynı handler'lar)
+  mountApiRoutes(app);
+
+  if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      root: ROOT_DIR,
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        allowedHosts: true,
+      },
+      appType: 'custom',
+    });
+
+    // Önizleme tarayıcılarında önceden önbelleğe alınmış eski SW kayıtlarını otomatik temizle
+    app.get(['/dev-sw.js', '/sw.js'], (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.type('application/javascript; charset=utf-8');
+      res.send(`
+self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((key) => caches.delete(key)));
+    } catch {}
+    try {
+      await self.registration.unregister();
+    } catch {}
+  })());
+});
+`);
+    });
+
+    app.use(vite.middlewares);
+
+    app.get('*', async (req, res, next) => {
+      try {
+        const rawTemplate = fs.readFileSync(devIndexHtmlPath, 'utf-8');
+        const transformed = await vite.transformIndexHtml(
+          req.originalUrl,
+          rawTemplate
+        );
+        const html = injectRouteSeoIntoHtml(
+          transformed,
+          req.path,
+          resolveRequestOrigin(req),
+          'tr'
+        );
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.status(200).send(html);
+      } catch (err) {
+        vite.ssrFixStacktrace(err as Error);
+        next(err);
+      }
+    });
+  } else {
+    app.use(
+      '/assets',
+      express.static(path.join(distPath, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+
+    // Service Worker ve Web App Manifest hiçbir zaman bayat önbellekten dönmemeli
+    app.get(['/sw.js', '/manifest.webmanifest', '/registerSW.js'], (req, res, next) => {
+      const target = path.join(distPath, req.path.replace(/^\/+/, ''));
+      if (!fs.existsSync(target)) {
+        next();
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      if (req.path.endsWith('.webmanifest')) {
+        res.type('application/manifest+json');
+      } else {
+        res.type('application/javascript');
+      }
+      res.sendFile(target);
+    });
+
+    app.use(
+      express.static(distPath, {
+        index: false,
+        maxAge: '1h',
+      })
+    );
+
+    app.get('*', (req, res) => {
+      if (!fs.existsSync(indexHtmlPath)) {
+        res
+          .status(500)
+          .send(
+            'Üretim derlemesi bulunamadı. Lütfen önce "npm run build" çalıştırın.'
+          );
+        return;
+      }
+      const rawHtml = fs.readFileSync(indexHtmlPath, 'utf-8');
+      const html = injectRouteSeoIntoHtml(
+        rawHtml,
+        req.path,
+        resolveRequestOrigin(req),
+        'tr'
+      );
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.status(200).send(html);
+    });
   }
 
-  cachedHtml = html;
-  cachedMtimeMs = stat.mtimeMs;
-  return cachedHtml;
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      `Server (${isProduction ? 'production' : 'development'}) listening on http://0.0.0.0:${PORT}`
+    );
+  });
 }
 
-app.get('/favicon.ico', (_req, res) => {
-  res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
-  res.status(204).end();
-});
-
-app.use(express.json());
-
-// Mount Vercel Serverless Function handlers in local Express server
-app.all('/api/ai/usage-status', (req, res) => usageStatusHandler(req, res));
-app.all('/api/ai/generate-routine', (req, res) => generateRoutineHandler(req, res));
-
-app.use(
-  express.static(distPath, {
-    index: false,
-    maxAge: '1h',
-  })
-);
-
-app.get('*', (_req, res) => {
-  try {
-    const html = buildInlinedHtml();
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.status(200).send(html);
-  } catch (err) {
-    console.error('Error serving HTML:', err);
-    res.status(500).send('Sunucu hazırlanıyor, lütfen sayfayı yenileyin.');
-  }
-});
-
-// Warm up cache before listening
-try {
-  buildInlinedHtml();
-} catch (err) {
-  console.error('Initial build warmup error:', err);
-}
-
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server listening on http://0.0.0.0:${PORT}`);
-});
+void startServer();

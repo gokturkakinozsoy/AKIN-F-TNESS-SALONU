@@ -1,0 +1,14 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /yonetim
+Disallow: /antrenor
+Disallow: /profil
+Disallow: /antrenmanlarim
+Disallow: /paylas
+Disallow: /favoriler
+Disallow: /giris
+Disallow: /kayit
+Disallow: /sifremi-unuttum
+
+Sitemap: /sitemap.xml

@@ -1,605 +1,501 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React from 'react';
 import type { User } from 'firebase/auth';
+import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import {
-  collection,
-  doc,
-  onSnapshot,
-  serverTimestamp,
-  updateDoc,
-} from 'firebase/firestore';
-import {
-  ShieldCheck,
-  Check,
-  XCircle,
-  Clock,
+  BarChart3,
   Calendar,
-  AlertCircle,
-  Eye,
-  X,
-  User as UserIcon,
+  CreditCard,
+  DatabaseBackup,
   Dumbbell,
+  History,
+  QrCode,
+  ShieldCheck,
+  TrendingUp,
+  UserCheck,
+  Users,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from './firebase';
-import type { SharedRoutineDoc } from './MyWorkoutsPage';
+import { useAuth } from './contexts/AuthContext';
+import { useGymStatus } from './contexts/GymStatusContext';
+import { useAdminPanelData } from './hooks/useAdminPanelData';
+import AdminOverviewStatsTab from './components/admin/AdminOverviewStatsTab';
+import AppointmentsTab from './components/admin/AppointmentsTab';
+import RoutinesModerationTab from './components/admin/RoutinesModerationTab';
+import RoutinePreviewModal from './components/admin/RoutinePreviewModal';
+import AiUsageStatsTab from './components/admin/AiUsageStatsTab';
+import MembershipAdminTab from './components/admin/MembershipAdminTab';
+import QrCheckInAdminTab from './components/admin/QrCheckInAdminTab';
+import GroupClassesAdminTab from './components/admin/GroupClassesAdminTab';
+import TrainerAdminTab from './components/admin/TrainerAdminTab';
+import BackupAndReportsTab from './components/admin/BackupAndReportsTab';
+import AdminAuditLogsTab from './components/admin/AdminAuditLogsTab';
 
-interface AdminPanelPageProps {
-  user: User;
-  adminDisplayName?: string;
-  onGoHome: () => void;
+export default function AdminPanelPage() {
+  const { currentUser } = useAuth();
+  if (!currentUser) return null;
+  return <AdminPanelContent user={currentUser} />;
 }
 
-function formatTimestamp(ts?: { seconds?: number }): string {
-  if (!ts?.seconds) return 'Az önce';
-  try {
-    return new Date(ts.seconds * 1000).toLocaleString('tr-TR', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return '';
-  }
-}
-
-export default function AdminPanelPage({
-  user,
-  adminDisplayName,
-  onGoHome,
-}: AdminPanelPageProps) {
-  const [routines, setRoutines] = useState<SharedRoutineDoc[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  // Her antrenman için ret gerekçesi girişi ve hata mesajı
-  const [rejectionInputs, setRejectionInputs] = useState<
-    Record<string, string>
-  >({});
-  const [rejectionErrors, setRejectionErrors] = useState<
-    Record<string, string>
-  >({});
-
-  // Önizleme penceresi için seçili antrenman
-  const [previewRoutine, setPreviewRoutine] =
-    useState<SharedRoutineDoc | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
-
-  const resolvedAdminName = (
-    adminDisplayName ||
-    user.displayName ||
-    user.email?.split('@')[0] ||
-    'Yönetici'
-  ).slice(0, 100);
-
-  useEffect(() => {
-    const path = 'sharedRoutines';
-    const unsubscribe = onSnapshot(
-      collection(db, path),
-      (snapshot) => {
-        const list: SharedRoutineDoc[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as Omit<SharedRoutineDoc, 'id'>;
-          list.push({ id: docSnap.id, ...data });
-        });
-        setRoutines(list);
-        setLoading(false);
-      },
-      (error) => {
-        setLoading(false);
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-
-    return () => unsubscribe();
-  }, [user.uid]);
-
-  // Onay kuyruğu: sadece durumu "onay bekliyor" olan antrenmanlar, EN ESKİSİ ÜSTTE (createdAt artan)
-  const pendingQueue = useMemo(() => {
-    return routines
-      .filter((r) => r.status === 'onay bekliyor')
-      .sort((a, b) => {
-        const aSec = a.createdAt?.seconds ?? Number.MAX_SAFE_INTEGER;
-        const bSec = b.createdAt?.seconds ?? Number.MAX_SAFE_INTEGER;
-        return aSec - bSec;
-      });
-  }, [routines]);
-
-  // Daha önce incelenmiş (yayında veya reddedildi) antrenmanlar: en son incelenen üstte
-  const reviewedHistory = useMemo(() => {
-    return routines
-      .filter((r) => r.status === 'yayında' || r.status === 'reddedildi')
-      .sort((a, b) => {
-        const aSec = a.reviewedAt?.seconds ?? a.createdAt?.seconds ?? 0;
-        const bSec = b.reviewedAt?.seconds ?? b.createdAt?.seconds ?? 0;
-        return bSec - aSec;
-      });
-  }, [routines]);
-
-  const handleApprove = async (routine: SharedRoutineDoc) => {
-    const docPath = `sharedRoutines/${routine.id}`;
-    setBusyId(routine.id);
-    setRejectionErrors((prev) => ({ ...prev, [routine.id]: '' }));
-
-    try {
-      await updateDoc(doc(db, 'sharedRoutines', routine.id), {
-        status: 'yayında',
-        reviewedBy: resolvedAdminName,
-        reviewedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      if (previewRoutine?.id === routine.id) {
-        setPreviewRoutine(null);
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, docPath);
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleReject = async (routine: SharedRoutineDoc) => {
-    const rawReason = rejectionInputs[routine.id] || '';
-    const trimmedReason = rawReason.trim().slice(0, 400);
-
-    // Gerekçe yazılmadan reddedilemesin
-    if (!trimmedReason) {
-      setRejectionErrors((prev) => ({
-        ...prev,
-        [routine.id]: 'Reddetmek için lütfen bir ret gerekçesi yazın.',
-      }));
-      return;
-    }
-
-    setRejectionErrors((prev) => ({ ...prev, [routine.id]: '' }));
-    const docPath = `sharedRoutines/${routine.id}`;
-    setBusyId(routine.id);
-
-    try {
-      await updateDoc(doc(db, 'sharedRoutines', routine.id), {
-        status: 'reddedildi',
-        rejectionReason: trimmedReason,
-        reviewedBy: resolvedAdminName,
-        reviewedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      setRejectionInputs((prev) => ({ ...prev, [routine.id]: '' }));
-      if (previewRoutine?.id === routine.id) {
-        setPreviewRoutine(null);
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, docPath);
-    } finally {
-      setBusyId(null);
-    }
-  };
+function AdminPanelContent({ user }: { user: User }) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const { userDisplayName: adminDisplayName } = useAuth();
+  const { occupancy } = useGymStatus();
+  const {
+    activeTab,
+    setActiveTab,
+    loading,
+    appointmentsLoading,
+    allAppointments,
+    pendingAppointmentsCount,
+    busyAppointmentPath,
+    appointmentNotificationBanner,
+    aiUsageLogs,
+    aiUsageLoading,
+    userDisplayNames,
+    registeredUsers,
+    todayDateStr,
+    aiUsageStats,
+    pendingQueue,
+    reviewedHistory,
+    rejectionInputs,
+    rejectionErrors,
+    previewRoutine,
+    setPreviewRoutine,
+    busyId,
+    resolvedAdminName,
+    adminPackages,
+    adminMemberships,
+    adminPayments,
+    adminCheckIns,
+    todayCheckInsCount,
+    membershipsLoading,
+    checkInsLoading,
+    busyMembershipKey,
+    trainerAssignments,
+    assignmentsLoading,
+    busyTrainerKey,
+    overviewAnalytics,
+    analyticsDateRange,
+    setAnalyticsDateRange,
+    analyticsLoading,
+    lastAnalyticsSyncAt,
+    refreshAnalytics,
+    adminBackups,
+    backupsLoading,
+    busyBackupKey,
+    routineReports,
+    reportsLoading,
+    openReportsCount,
+    busyReportId,
+    auditLogs,
+    auditLogsLoading,
+    busyBulkAction,
+    pendingApprovalsSummary,
+    aiTrendSummary,
+    handleCreateBackup,
+    handleDeleteBackupRecord,
+    handleImportCsvRecords,
+    handleAppointmentDecision,
+    handleBulkAppointmentDecision,
+    handleRescheduleAdminAppointment,
+    handleApprove,
+    handleReject,
+    handleBulkRoutineDecision,
+    handleResolveRoutineReport,
+    handleBulkResolveReports,
+    handleChangeRejectionInput,
+    handleSavePackage,
+    handleSeedAllPackages,
+    handleAdminRenewMembership,
+    handleAdminMembershipStatusChange,
+    handleAdminCheckIn,
+    handleAdminCheckOut,
+    handleDeleteCheckIn,
+    handleCreateAidatDue,
+    handleCollectAidatPayment,
+    handleSendDuesReminder,
+    handleUpdateUserRole,
+    handleAssignTrainer,
+    handleRemoveTrainerAssignment,
+    handleSendInactivityReminder,
+  } = useAdminPanelData(user, adminDisplayName);
 
   return (
-    <section className="py-16 lg:py-20 flex-1">
-      <div className="max-w-[1100px] mx-auto px-6 space-y-10">
-        {/* Üst Başlık */}
+    <section className="py-10 sm:py-16 lg:py-20 flex-1">
+      <div className="max-w-[1100px] mx-auto px-4 sm:px-6 space-y-8 sm:space-y-10">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-white/[0.08] pb-6">
           <div>
             <p className="text-xs font-medium text-[#00ff66] mb-1.5 inline-flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4" />
+              <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>
-                Akın Fitness Salonu · Yönetici Denetim Ekranı ({resolvedAdminName})
+                {t('admin.eyebrow', { name: resolvedAdminName })}
               </span>
             </p>
             <h1 className="font-display text-3xl sm:text-4xl font-bold text-[#e2e8f0] tracking-wide">
-              Yönetici paneli
+              {t('admin.title')}
             </h1>
             <p className="text-sm text-[#94a3b8] mt-1">
-              Onay bekleyen antrenmanları en eskisinden başlayarak önizle, onayla veya gerekçe belirterek reddet.
+              {t('admin.subtitle')}
             </p>
           </div>
 
           <button
             type="button"
-            onClick={onGoHome}
-            className="px-4 py-2.5 text-xs font-semibold bg-[#1a1d20] text-[#e2e8f0] border border-white/[0.1] rounded-lg hover:border-[#00ff66] transition-colors cursor-pointer whitespace-nowrap self-start sm:self-auto"
+            onClick={() => navigate('/')}
+            className="min-h-[40px] px-4 py-2 text-xs font-semibold bg-[#1a1d20] text-[#e2e8f0] border border-white/[0.1] rounded-lg hover:border-[#00ff66] transition-colors cursor-pointer whitespace-nowrap self-start sm:self-auto"
           >
-            Ana Sayfaya Dön
+            {t('common.backHome')}
           </button>
         </div>
 
-        {/* 1. ONAY KUYRUĞU (Durumu "onay bekliyor" olanlar, en eskisi üstte) */}
-        <div className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-xl font-bold text-[#e2e8f0] flex items-center gap-2.5">
-                <span>Onay kuyruğu</span>
-                <span className="px-2.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300 text-xs font-semibold tabular-nums">
-                  {pendingQueue.length} Bekleyen
-                </span>
-              </h2>
-              <p className="text-xs text-[#94a3b8] mt-1">
-                Durumu &ldquo;onay bekliyor&rdquo; olan antrenman programları gönderim sırasına göre (en eskisi en üstte) listelenir.
-              </p>
-            </div>
-          </div>
+        <div className="flex flex-nowrap md:flex-wrap items-center gap-2 overflow-x-auto border-b border-white/[0.08] pb-4 -mx-2 px-2 md:mx-0 md:px-0">
+          <button
+            type="button"
+            onClick={() => setActiveTab('overview')}
+            className={`px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === 'overview'
+                ? 'bg-[#00ff66] text-[#121416] border-[#00ff66]'
+                : 'bg-[#1a1d20] text-[#94a3b8] border-white/[0.08] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <TrendingUp className="w-3.5 h-3.5" />
+            <span>{t('admin.tabOverview')}</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[11px] tabular-nums ${
+                activeTab === 'overview'
+                  ? 'bg-[#121416]/15 text-[#121416]'
+                  : 'bg-white/[0.08] text-[#e2e8f0]'
+              }`}
+            >
+              {overviewAnalytics.memberCounts.totalUsers}
+            </span>
+          </button>
 
-          {loading ? (
-            <div className="bg-[#1a1d20] border border-white/[0.08] rounded-xl p-10 text-center text-sm text-[#94a3b8]">
-              Onay kuyruğu yükleniyor...
-            </div>
-          ) : pendingQueue.length === 0 ? (
-            <div className="bg-[#1a1d20] border border-white/[0.08] rounded-xl p-10 text-center space-y-2">
-              <Check className="w-7 h-7 text-[#00ff66] mx-auto" />
-              <p className="text-sm font-semibold text-[#e2e8f0]">
-                Onay kuyruğunda bekleyen antrenman bulunmuyor.
-              </p>
-              <p className="text-xs text-[#94a3b8]">
-                Üyeler yeni bir antrenmanı onaya gönderdiğinde burada en eskisi üstte olacak şekilde listelenir.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-5">
-              {pendingQueue.map((routine, index) => {
-                const isBusy = busyId === routine.id;
-                const reasonError = rejectionErrors[routine.id];
+          <button
+            type="button"
+            onClick={() => setActiveTab('routines')}
+            className={`px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === 'routines'
+                ? 'bg-[#00ff66] text-[#121416] border-[#00ff66]'
+                : 'bg-[#1a1d20] text-[#94a3b8] border-white/[0.08] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <Dumbbell className="w-3.5 h-3.5" />
+            <span>{t('admin.tabRoutines')}</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[11px] tabular-nums ${
+                activeTab === 'routines'
+                  ? 'bg-[#121416]/15 text-[#121416]'
+                  : 'bg-white/[0.08] text-[#e2e8f0]'
+              }`}
+            >
+              {pendingQueue.length + openReportsCount}
+            </span>
+          </button>
 
-                return (
-                  <article
-                    key={routine.id}
-                    className="bg-[#1a1d20] border border-white/[0.08] rounded-xl p-6 space-y-4"
-                  >
-                    {/* Üst Bilgiler ve Önizleme Butonu */}
-                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-[#94a3b8]">
-                          <span className="px-2 py-0.5 rounded bg-[#121416] border border-white/[0.1] text-[#00ff66] font-semibold tabular-nums">
-                            Sıra #{index + 1} (En Eski)
-                          </span>
-                          <span>·</span>
-                          <span className="text-[#00ff66] font-semibold">
-                            {routine.category}
-                          </span>
-                          <span>·</span>
-                          <span className="inline-flex items-center gap-1 tabular-nums">
-                            <Clock className="w-3.5 h-3.5" />
-                            {routine.durationMin} dk
-                          </span>
-                          <span>·</span>
-                          <span className="inline-flex items-center gap-1 tabular-nums">
-                            <Calendar className="w-3.5 h-3.5" />
-                            Haftada {routine.targetDays} gün
-                          </span>
-                          <span>·</span>
-                          <span>Ekleyen: {routine.authorName}</span>
-                          {routine.createdAt?.seconds && (
-                            <>
-                              <span>·</span>
-                              <span className="tabular-nums">
-                                Gönderim: {formatTimestamp(routine.createdAt)}
-                              </span>
-                            </>
-                          )}
-                        </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('appointments')}
+            className={`px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === 'appointments'
+                ? 'bg-[#00ff66] text-[#121416] border-[#00ff66]'
+                : 'bg-[#1a1d20] text-[#94a3b8] border-white/[0.08] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>{t('admin.tabAppointments')}</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[11px] tabular-nums ${
+                activeTab === 'appointments'
+                  ? 'bg-[#121416]/15 text-[#121416]'
+                  : 'bg-white/[0.08] text-[#e2e8f0]'
+              }`}
+            >
+              {pendingAppointmentsCount}
+            </span>
+          </button>
 
-                        <h3 className="text-xl font-bold text-[#e2e8f0]">
-                          {routine.title}
-                        </h3>
-                      </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('memberships')}
+            className={`px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === 'memberships'
+                ? 'bg-[#00ff66] text-[#121416] border-[#00ff66]'
+                : 'bg-[#1a1d20] text-[#94a3b8] border-white/[0.08] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <CreditCard className="w-3.5 h-3.5" />
+            <span>{t('admin.tabMemberships')}</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[11px] tabular-nums ${
+                activeTab === 'memberships'
+                  ? 'bg-[#121416]/15 text-[#121416]'
+                  : 'bg-white/[0.08] text-[#e2e8f0]'
+              }`}
+            >
+              {adminMemberships.length}
+            </span>
+          </button>
 
-                      <div className="flex items-center gap-2.5 self-start">
-                        <span className="px-3 py-1.5 rounded-md text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/35">
-                          Onay bekliyor
-                        </span>
+          <button
+            type="button"
+            onClick={() => setActiveTab('qr-checkins')}
+            className={`px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === 'qr-checkins'
+                ? 'bg-[#00ff66] text-[#121416] border-[#00ff66]'
+                : 'bg-[#1a1d20] text-[#94a3b8] border-white/[0.08] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            <span>{t('admin.tabQr')}</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[11px] tabular-nums ${
+                activeTab === 'qr-checkins'
+                  ? 'bg-[#121416]/15 text-[#121416]'
+                  : 'bg-white/[0.08] text-[#e2e8f0]'
+              }`}
+            >
+              {todayCheckInsCount}
+            </span>
+          </button>
 
-                        <button
-                          type="button"
-                          onClick={() => setPreviewRoutine(routine)}
-                          className="px-3.5 py-1.5 rounded-lg bg-[#121416] border border-white/[0.14] text-xs font-semibold text-[#e2e8f0] hover:border-[#00ff66] hover:text-[#00ff66] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Önizleme</span>
-                        </button>
-                      </div>
-                    </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('classes')}
+            className={`px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === 'classes'
+                ? 'bg-[#00ff66] text-[#121416] border-[#00ff66]'
+                : 'bg-[#1a1d20] text-[#94a3b8] border-white/[0.08] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <Calendar className="w-3.5 h-3.5" />
+            <span>{t('admin.tabClasses')}</span>
+          </button>
 
-                    {/* Hızlı Kart İçi Önizleme Özeti */}
-                    <div className="p-4 rounded-xl bg-[#121416] border border-white/[0.06] space-y-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-medium text-[#94a3b8]">
-                          Spor Aletleri:
-                        </span>
-                        {routine.equipments?.map((eq, i) => (
-                          <span
-                            key={i}
-                            className="px-2.5 py-1 rounded bg-[#1a1d20] border border-white/[0.08] text-xs text-[#e2e8f0]"
-                          >
-                            {eq}
-                          </span>
-                        ))}
-                      </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('trainers')}
+            className={`px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === 'trainers'
+                ? 'bg-[#00ff66] text-[#121416] border-[#00ff66]'
+                : 'bg-[#1a1d20] text-[#94a3b8] border-white/[0.08] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            <span>{t('admin.tabTrainers')}</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[11px] tabular-nums ${
+                activeTab === 'trainers'
+                  ? 'bg-[#121416]/15 text-[#121416]'
+                  : 'bg-white/[0.08] text-[#e2e8f0]'
+              }`}
+            >
+              {trainerAssignments.length}
+            </span>
+          </button>
 
-                      <div>
-                        <span className="block text-xs font-medium text-[#94a3b8] mb-1.5">
-                          Uygulama Adımları ({routine.steps?.length || 0} Adım):
-                        </span>
-                        <ol className="list-decimal list-inside text-xs sm:text-sm text-[#e2e8f0]/90 space-y-1">
-                          {routine.steps?.map((st, i) => (
-                            <li key={i} className="leading-relaxed">
-                              {st}
-                            </li>
-                          ))}
-                        </ol>
-                      </div>
-                    </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('ai-stats')}
+            className={`px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === 'ai-stats'
+                ? 'bg-[#00ff66] text-[#121416] border-[#00ff66]'
+                : 'bg-[#1a1d20] text-[#94a3b8] border-white/[0.08] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>{t('admin.tabAiStats')}</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[11px] tabular-nums ${
+                activeTab === 'ai-stats'
+                  ? 'bg-[#121416]/15 text-[#121416]'
+                  : 'bg-white/[0.08] text-[#e2e8f0]'
+              }`}
+            >
+              {aiUsageStats.todayRequests}
+            </span>
+          </button>
 
-                    {/* Alt Karar Alanı: Ret Gerekçesi Girişi + Onayla & Reddet Butonları */}
-                    <div className="pt-3 border-t border-white/[0.08] space-y-2">
-                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-                        <div className="flex-1">
-                          <input
-                            type="text"
-                            value={rejectionInputs[routine.id] ?? ''}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setRejectionInputs((prev) => ({
-                                ...prev,
-                                [routine.id]: val,
-                              }));
-                              if (val.trim() && rejectionErrors[routine.id]) {
-                                setRejectionErrors((prev) => ({
-                                  ...prev,
-                                  [routine.id]: '',
-                                }));
-                              }
-                            }}
-                            placeholder="Reddetmek için ret gerekçesi yazın (zorunlu)..."
-                            className={`w-full px-3.5 py-2.5 rounded-lg bg-[#121416] border text-xs text-[#e2e8f0] placeholder-[#94a3b8]/50 focus:outline-none ${
-                              reasonError
-                                ? 'border-red-400 focus:border-red-400'
-                                : 'border-white/[0.1] focus:border-[#00ff66]'
-                            }`}
-                          />
-                        </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('backup')}
+            className={`px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === 'backup'
+                ? 'bg-[#00ff66] text-[#121416] border-[#00ff66]'
+                : 'bg-[#1a1d20] text-[#94a3b8] border-white/[0.08] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <DatabaseBackup className="w-3.5 h-3.5" />
+            <span>{t('admin.tabBackup')}</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[11px] tabular-nums ${
+                activeTab === 'backup'
+                  ? 'bg-[#121416]/15 text-[#121416]'
+                  : 'bg-white/[0.08] text-[#e2e8f0]'
+              }`}
+            >
+              {adminBackups.length}
+            </span>
+          </button>
 
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleApprove(routine)}
-                            className="px-4 py-2.5 rounded-lg bg-[#00ff66] text-[#121416] text-xs font-semibold hover:bg-[#10b981] transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Onayla</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleReject(routine)}
-                            className="px-4 py-2.5 rounded-lg bg-red-500/15 text-red-300 border border-red-500/35 text-xs font-semibold hover:bg-red-500/25 transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                          >
-                            <XCircle className="w-3.5 h-3.5" />
-                            <span>Reddet</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      {reasonError && (
-                        <p
-                          className="text-xs font-medium text-red-400 flex items-center gap-1.5"
-                          role="alert"
-                        >
-                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                          <span>{reasonError}</span>
-                        </p>
-                      )}
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={() => setActiveTab('audit-logs')}
+            className={`px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === 'audit-logs'
+                ? 'bg-[#00ff66] text-[#121416] border-[#00ff66]'
+                : 'bg-[#1a1d20] text-[#94a3b8] border-white/[0.08] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            <span>{t('admin.tabAudit')}</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[11px] tabular-nums ${
+                activeTab === 'audit-logs'
+                  ? 'bg-[#121416]/15 text-[#121416]'
+                  : 'bg-white/[0.08] text-[#e2e8f0]'
+              }`}
+            >
+              {auditLogs.length}
+            </span>
+          </button>
         </div>
 
-        {/* 2. SON KARARLAR (Kararı veren yöneticinin adı ve tarih kayıtları) */}
-        {reviewedHistory.length > 0 && (
-          <div className="pt-6 border-t border-white/[0.08] space-y-4">
-            <div>
-              <h2 className="text-lg font-bold text-[#e2e8f0]">
-                Son Verilen Yönetici Kararları
-              </h2>
-              <p className="text-xs text-[#94a3b8]">
-                Onaylanan veya reddedilen antrenmanlar, kararı veren yöneticinin adı ve karar tarihiyle birlikte kaydedilir.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {reviewedHistory.map((item) => (
-                <div
-                  key={item.id}
-                  className="p-4 rounded-xl bg-[#1a1d20] border border-white/[0.08] flex flex-col justify-between gap-3"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <span className="text-xs text-[#00ff66] font-semibold">
-                        {item.category} · {item.durationMin} dk
-                      </span>
-                      <h3 className="text-sm font-bold text-[#e2e8f0] mt-0.5">
-                        {item.title}
-                      </h3>
-                      <p className="text-xs text-[#94a3b8] mt-0.5">
-                        Paylaşan: {item.authorName}
-                      </p>
-                    </div>
-
-                    <span
-                      className={`px-2.5 py-1 rounded text-[11px] font-semibold shrink-0 ${
-                        item.status === 'yayında'
-                          ? 'bg-emerald-500/15 text-[#00ff66] border border-[#00ff66]/40'
-                          : 'bg-red-500/15 text-red-400 border border-red-500/35'
-                      }`}
-                    >
-                      {item.status === 'yayında' ? 'Yayında' : 'Reddedildi'}
-                    </span>
-                  </div>
-
-                  {item.status === 'reddedildi' && item.rejectionReason && (
-                    <p className="text-xs text-red-300 bg-red-500/10 border border-red-500/25 rounded-lg p-2.5">
-                      <strong>Ret gerekçesi:</strong> {item.rejectionReason}
-                    </p>
-                  )}
-
-                  <div className="pt-2.5 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#94a3b8]">
-                    <span className="inline-flex items-center gap-1 text-[#e2e8f0]">
-                      <UserIcon className="w-3 h-3 text-[#00ff66]" />
-                      <span>
-                        Kararı veren:{' '}
-                        <strong>{item.reviewedBy || resolvedAdminName}</strong>
-                      </span>
-                    </span>
-                    <span className="tabular-nums">
-                      Tarih: {formatTimestamp(item.reviewedAt || item.createdAt)}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
+        {activeTab === 'overview' ? (
+          <AdminOverviewStatsTab
+            analytics={overviewAnalytics}
+            dateRange={analyticsDateRange}
+            onDateRangeChange={setAnalyticsDateRange}
+            loading={analyticsLoading}
+            lastSyncAt={lastAnalyticsSyncAt}
+            onRefreshAnalytics={refreshAnalytics}
+            registeredUsers={registeredUsers}
+            memberships={adminMemberships}
+            payments={adminPayments}
+            checkIns={adminCheckIns}
+            adminName={resolvedAdminName}
+            pendingApprovalsSummary={pendingApprovalsSummary}
+            aiTrendSummary={aiTrendSummary}
+            onNavigateTab={setActiveTab}
+          />
+        ) : activeTab === 'appointments' ? (
+          <AppointmentsTab
+            appointments={allAppointments}
+            pendingCount={pendingAppointmentsCount}
+            loading={appointmentsLoading}
+            busyAppointmentPath={busyAppointmentPath}
+            busyBulkAction={busyBulkAction}
+            notificationBanner={appointmentNotificationBanner}
+            onDecision={handleAppointmentDecision}
+            onBulkDecision={handleBulkAppointmentDecision}
+            onReschedule={handleRescheduleAdminAppointment}
+          />
+        ) : activeTab === 'memberships' ? (
+          <MembershipAdminTab
+            packages={adminPackages}
+            memberships={adminMemberships}
+            payments={adminPayments}
+            registeredUsers={registeredUsers}
+            todayDateStr={todayDateStr}
+            loading={membershipsLoading}
+            busyKey={busyMembershipKey}
+            onSavePackage={handleSavePackage}
+            onSeedAllPackages={handleSeedAllPackages}
+            onAdminRenewMembership={handleAdminRenewMembership}
+            onAdminStatusChange={handleAdminMembershipStatusChange}
+            onCreateAidatDue={handleCreateAidatDue}
+            onCollectAidatPayment={handleCollectAidatPayment}
+            onSendDuesReminder={handleSendDuesReminder}
+          />
+        ) : activeTab === 'qr-checkins' ? (
+          <QrCheckInAdminTab
+            checkIns={adminCheckIns}
+            memberships={adminMemberships}
+            registeredUsers={registeredUsers}
+            occupancy={occupancy}
+            todayDateStr={todayDateStr}
+            loading={checkInsLoading}
+            busyKey={busyMembershipKey}
+            onRecordCheckIn={handleAdminCheckIn}
+            onRecordCheckOut={handleAdminCheckOut}
+            onDeleteCheckIn={handleDeleteCheckIn}
+            onSendInactivityReminder={handleSendInactivityReminder}
+          />
+        ) : activeTab === 'classes' ? (
+          <GroupClassesAdminTab adminName={resolvedAdminName} />
+        ) : activeTab === 'trainers' ? (
+          <TrainerAdminTab
+            registeredUsers={registeredUsers}
+            assignments={trainerAssignments}
+            loading={assignmentsLoading}
+            busyKey={busyTrainerKey}
+            onUpdateUserRole={handleUpdateUserRole}
+            onAssignTrainer={handleAssignTrainer}
+            onRemoveAssignment={handleRemoveTrainerAssignment}
+          />
+        ) : activeTab === 'ai-stats' ? (
+          <AiUsageStatsTab
+            logs={aiUsageLogs}
+            userDisplayNames={userDisplayNames}
+            loading={aiUsageLoading}
+            todayDateStr={todayDateStr}
+            stats={aiUsageStats}
+          />
+        ) : activeTab === 'backup' ? (
+          <BackupAndReportsTab
+            analytics={overviewAnalytics}
+            registeredUsers={registeredUsers}
+            memberships={adminMemberships}
+            payments={adminPayments}
+            checkIns={adminCheckIns}
+            adminName={resolvedAdminName}
+            backups={adminBackups}
+            backupsLoading={backupsLoading}
+            busyKey={busyBackupKey}
+            onCreateBackup={handleCreateBackup}
+            onDeleteBackupRecord={handleDeleteBackupRecord}
+            onImportCsv={handleImportCsvRecords}
+          />
+        ) : activeTab === 'audit-logs' ? (
+          <AdminAuditLogsTab logs={auditLogs} loading={auditLogsLoading} />
+        ) : (
+          <RoutinesModerationTab
+            loading={loading}
+            pendingQueue={pendingQueue}
+            reviewedHistory={reviewedHistory}
+            reports={routineReports}
+            reportsLoading={reportsLoading}
+            resolvedAdminName={resolvedAdminName}
+            busyId={busyId}
+            busyReportId={busyReportId}
+            busyBulkAction={busyBulkAction}
+            rejectionInputs={rejectionInputs}
+            rejectionErrors={rejectionErrors}
+            onChangeRejectionInput={handleChangeRejectionInput}
+            onPreview={setPreviewRoutine}
+            onApprove={handleApprove}
+            onReject={handleReject}
+            onBulkRoutineDecision={handleBulkRoutineDecision}
+            onResolveReport={handleResolveRoutineReport}
+            onBulkResolveReports={handleBulkResolveReports}
+          />
         )}
       </div>
 
-      {/* Detaylı Önizleme Modalı */}
       {previewRoutine && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setPreviewRoutine(null)}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="admin-preview-title"
-        >
-          <div
-            className="bg-[#1a1d20] border border-white/[0.12] rounded-xl max-w-2xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-6 py-5 border-b border-white/[0.08] flex items-start justify-between gap-4">
-              <div>
-                <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#00ff66] mb-1">
-                  <Dumbbell className="w-4 h-4" />
-                  <span>Antrenman Önizlemesi · {previewRoutine.category}</span>
-                </div>
-                <h2
-                  id="admin-preview-title"
-                  className="text-xl font-bold text-[#e2e8f0]"
-                >
-                  {previewRoutine.title}
-                </h2>
-                <p className="text-xs text-[#94a3b8] mt-1">
-                  Paylaşan: {previewRoutine.authorName} · Süre:{' '}
-                  {previewRoutine.durationMin} dk · Haftada{' '}
-                  {previewRoutine.targetDays} gün
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setPreviewRoutine(null)}
-                className="p-2 rounded-lg bg-[#121416] border border-white/[0.08] text-[#94a3b8] hover:text-[#e2e8f0] cursor-pointer"
-                aria-label="Önizlemeyi kapat"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-6 overflow-y-auto space-y-5">
-              <div>
-                <h3 className="text-xs font-semibold text-[#00ff66] uppercase tracking-wider mb-2">
-                  Spor Aletleri ({previewRoutine.equipments?.length || 0})
-                </h3>
-                <div className="flex flex-wrap gap-2">
-                  {previewRoutine.equipments?.map((eq, i) => (
-                    <span
-                      key={i}
-                      className="px-3 py-1.5 rounded-lg bg-[#121416] border border-white/[0.1] text-xs text-[#e2e8f0]"
-                    >
-                      {eq}
-                    </span>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <h3 className="text-xs font-semibold text-[#00ff66] uppercase tracking-wider mb-2">
-                  Uygulama Adımları ({previewRoutine.steps?.length || 0})
-                </h3>
-                <ol className="space-y-2">
-                  {previewRoutine.steps?.map((st, idx) => (
-                    <li
-                      key={idx}
-                      className="p-3 rounded-lg bg-[#121416] border border-white/[0.08] text-sm text-[#e2e8f0] flex items-start gap-3"
-                    >
-                      <span className="w-6 h-6 rounded bg-[#00ff66]/15 border border-[#00ff66]/40 text-[#00ff66] text-xs font-bold flex items-center justify-center shrink-0 tabular-nums">
-                        {idx + 1}
-                      </span>
-                      <span>{st}</span>
-                    </li>
-                  ))}
-                </ol>
-              </div>
-
-              {/* Önizleme İçinden Hızlı Karar */}
-              <div className="pt-4 border-t border-white/[0.08] space-y-2.5">
-                <label
-                  htmlFor="preview-reject-reason"
-                  className="block text-xs font-medium text-[#e2e8f0]"
-                >
-                  Ret Gerekçesi (Reddetmek için zorunludur)
-                </label>
-                <input
-                  id="preview-reject-reason"
-                  type="text"
-                  value={rejectionInputs[previewRoutine.id] ?? ''}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setRejectionInputs((prev) => ({
-                      ...prev,
-                      [previewRoutine.id]: val,
-                    }));
-                    if (val.trim() && rejectionErrors[previewRoutine.id]) {
-                      setRejectionErrors((prev) => ({
-                        ...prev,
-                        [previewRoutine.id]: '',
-                      }));
-                    }
-                  }}
-                  placeholder="Reddetmek için gerekçe yazın..."
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#121416] border border-white/[0.1] text-xs text-[#e2e8f0] focus:outline-none focus:border-[#00ff66]"
-                />
-                {rejectionErrors[previewRoutine.id] && (
-                  <p className="text-xs font-medium text-red-400" role="alert">
-                    {rejectionErrors[previewRoutine.id]}
-                  </p>
-                )}
-
-                <div className="flex items-center justify-end gap-3 pt-2">
-                  <button
-                    type="button"
-                    disabled={busyId === previewRoutine.id}
-                    onClick={() => handleApprove(previewRoutine)}
-                    className="px-4 py-2.5 rounded-lg bg-[#00ff66] text-[#121416] text-xs font-semibold hover:bg-[#10b981] transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Onayla</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={busyId === previewRoutine.id}
-                    onClick={() => handleReject(previewRoutine)}
-                    className="px-4 py-2.5 rounded-lg bg-red-500/15 text-red-300 border border-red-500/35 text-xs font-semibold hover:bg-red-500/25 transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <XCircle className="w-3.5 h-3.5" />
-                    <span>Reddet</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <RoutinePreviewModal
+          routine={previewRoutine}
+          busy={busyId === previewRoutine.id}
+          rejectionReason={rejectionInputs[previewRoutine.id] ?? ''}
+          rejectionError={rejectionErrors[previewRoutine.id]}
+          onChangeRejectionReason={(val) =>
+            handleChangeRejectionInput(previewRoutine.id, val)
+          }
+          onClose={() => setPreviewRoutine(null)}
+          onApprove={handleApprove}
+          onReject={handleReject}
+        />
       )}
     </section>
   );

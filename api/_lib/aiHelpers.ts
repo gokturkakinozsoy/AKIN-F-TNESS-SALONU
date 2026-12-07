@@ -1,22 +1,79 @@
-import { GoogleGenAI } from '@google/genai';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import os from 'os';
+import { GoogleGenAI } from '@google/genai';
+import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { isVerifiedBootstrapAdminEmail } from '../../shared/auth/bootstrapAdmin';
+
+interface FirebaseAppletConfig {
+  projectId?: string;
+  firestoreDatabaseId?: string;
+}
+
+function loadFirebaseAppletConfig(): FirebaseAppletConfig {
+  try {
+    const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      return JSON.parse(fs.readFileSync(configPath, 'utf-8')) as FirebaseAppletConfig;
+    }
+  } catch {
+    // Vercel ortamında sadece environment variable kullanılıyorsa sessizce devam et
+  }
+  return {};
+}
+
+const fileConfig = loadFirebaseAppletConfig();
+const FIREBASE_PROJECT_ID =
+  process.env.FIREBASE_PROJECT_ID ||
+  process.env.VITE_FIREBASE_PROJECT_ID ||
+  fileConfig.projectId ||
+  '';
+const FIRESTORE_DATABASE_ID =
+  process.env.FIREBASE_DATABASE_ID ||
+  process.env.VITE_FIREBASE_DATABASE_ID ||
+  fileConfig.firestoreDatabaseId ||
+  '(default)';
+
+function getFirebaseAdminAuth() {
+  if (!FIREBASE_PROJECT_ID) {
+    throw new Error('Firebase projectId yapılandırması bulunamadı.');
+  }
+  const app = getApps().length
+    ? getApp()
+    : initializeApp({ projectId: FIREBASE_PROJECT_ID });
+  return getAuth(app);
+}
+
+export function getConfiguredGeminiModel(): string {
+  return process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
+}
 
 // Gemini API istemcisi: process.env.GEMINI_API_KEY üzerinden çalışır
-export const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
+export function createGeminiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY_MISSING');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
     },
-  },
-});
+  });
+}
 
 export const DAILY_LIMIT = 20;
+export const BURST_LIMIT = 5;
+export const BURST_WINDOW_SECONDS = 60;
+export const IP_BURST_LIMIT = 15;
+export const IP_BURST_WINDOW_MS = 60_000;
 
-// Vercel serverless ortamında ve Linux konteynerlerinde os.tmpdir() (/tmp) yazılabilir dizindir
-const RATE_LIMIT_FILE = path.join(os.tmpdir(), 'ai_rate_limits.json');
+// Redis/KV env değişkeni tanımlı olmayan yerel geliştirme ortamları için yedek bellek içi pencere
+const ipSlidingWindowMap = new Map<string, number[]>();
+let warnedMissingRedisInProd = false;
 
 export function getTodayString(): string {
   // Türkiye saati UTC+3
@@ -25,24 +82,182 @@ export function getTodayString(): string {
   return trDate.toISOString().slice(0, 10);
 }
 
-let inMemoryRateLimitCache: Record<string, number> = {};
+export function applyCorsHeaders(req: any, res: any, methods: string): boolean {
+  const origin = req.headers?.origin;
+  const host = req.headers?.['x-forwarded-host'] || req.headers?.host;
+  const allowedOrigin = process.env.APP_URL;
 
-export function decodeJwtPayload(token: string): any | null {
-  try {
-    const parts = token.split('.');
-    if (parts.length !== 3) return null;
-    let base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    while (base64.length % 4) {
-      base64 += '=';
+  if (typeof origin === 'string' && origin) {
+    let isAllowed = false;
+    try {
+      const originHost = new URL(origin).host;
+      if (host && originHost === host) {
+        isAllowed = true;
+      } else if (allowedOrigin && origin === new URL(allowedOrigin).origin) {
+        isAllowed = true;
+      }
+    } catch {
+      isAllowed = false;
     }
-    const jsonStr = Buffer.from(base64, 'base64').toString('utf-8');
-    return JSON.parse(jsonStr);
-  } catch {
-    return null;
+
+    if (isAllowed) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    } else if (req.method === 'OPTIONS') {
+      res.status(403).json({ error: 'İzin verilmeyen kaynak.' });
+      return false;
+    }
+  }
+
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Methods', methods);
+  return true;
+}
+
+function getClientIpHash(req: any): string {
+  const rawForwarded = req.headers?.['x-forwarded-for'];
+  const realIp = req.headers?.['x-real-ip'];
+  const firstForwarded =
+    typeof rawForwarded === 'string'
+      ? rawForwarded.split(',')[0]?.trim()
+      : Array.isArray(rawForwarded)
+      ? rawForwarded[0]?.trim()
+      : '';
+  const clientIp =
+    (typeof realIp === 'string' && realIp.trim()) ||
+    firstForwarded ||
+    req.socket?.remoteAddress ||
+    'unknown';
+
+  return crypto.createHash('sha256').update(clientIp).digest('hex').slice(0, 16);
+}
+
+function getDistributedRedisConfig(): { url: string; token: string } | null {
+  const url =
+    process.env.UPSTASH_REDIS_REST_URL?.trim() ||
+    process.env.KV_REST_API_URL?.trim() ||
+    '';
+  const token =
+    process.env.UPSTASH_REDIS_REST_TOKEN?.trim() ||
+    process.env.KV_REST_API_TOKEN?.trim() ||
+    '';
+  if (!url || !token) return null;
+  return { url: url.replace(/\/+$/, ''), token };
+}
+
+function checkInMemoryIpBurst(ipHash: string): {
+  allowed: boolean;
+  retryAfterSec?: number;
+} {
+  const now = Date.now();
+  const cutoff = now - IP_BURST_WINDOW_MS;
+
+  if (ipSlidingWindowMap.size > 2000) {
+    for (const [key, stamps] of ipSlidingWindowMap.entries()) {
+      const active = stamps.filter((t) => t > cutoff);
+      if (active.length === 0) {
+        ipSlidingWindowMap.delete(key);
+      } else {
+        ipSlidingWindowMap.set(key, active);
+      }
+    }
+  }
+
+  const recent = (ipSlidingWindowMap.get(ipHash) || []).filter((t) => t > cutoff);
+  if (recent.length >= IP_BURST_LIMIT) {
+    const oldest = recent[0] || now;
+    const retryAfterSec = Math.max(
+      1,
+      Math.ceil((oldest + IP_BURST_WINDOW_MS - now) / 1000)
+    );
+    ipSlidingWindowMap.set(ipHash, recent);
+    return { allowed: false, retryAfterSec };
+  }
+
+  recent.push(now);
+  ipSlidingWindowMap.set(ipHash, recent);
+  return { allowed: true };
+}
+
+/**
+ * Dağıtık IP hız sınırı: Upstash Redis / Vercel KV REST API yapılandırılmışsa
+ * tüm serverless örnekler arasında paylaşılan atomik sayaç kullanır;
+ * yapılandırılmamışsa yerel bellek içi pencereye güvenli şekilde düşer.
+ */
+export async function checkIpBurstLimit(req: any): Promise<{
+  allowed: boolean;
+  retryAfterSec?: number;
+  store?: 'redis' | 'memory';
+}> {
+  const ipHash = getClientIpHash(req);
+  const redis = getDistributedRedisConfig();
+
+  if (!redis) {
+    if (process.env.NODE_ENV === 'production' && !warnedMissingRedisInProd) {
+      warnedMissingRedisInProd = true;
+      console.warn(
+        'UPSTASH_REDIS_REST_URL / KV_REST_API_URL tanımlı değil; IP hız sınırı örnek-yerel bellekte çalışıyor.'
+      );
+    }
+    return { ...checkInMemoryIpBurst(ipHash), store: 'memory' };
+  }
+
+  const windowBucket = Math.floor(Date.now() / IP_BURST_WINDOW_MS);
+  const redisKey = `rl:ip:${ipHash}:${windowBucket}`;
+  const ttlSec = Math.ceil(IP_BURST_WINDOW_MS / 1000) + 5;
+
+  try {
+    const response = await fetch(`${redis.url}/pipeline`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${redis.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify([
+        ['INCR', redisKey],
+        ['EXPIRE', redisKey, ttlSec, 'NX'],
+        ['TTL', redisKey],
+      ]),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Redis pipeline HTTP ${response.status}`);
+    }
+
+    const results = (await response.json()) as Array<{ result?: number }>;
+    const count = Number(results?.[0]?.result ?? 0);
+    const remainingTtl = Math.max(1, Number(results?.[2]?.result ?? 60));
+
+    if (count > IP_BURST_LIMIT) {
+      return {
+        allowed: false,
+        retryAfterSec: Math.min(60, remainingTtl),
+        store: 'redis',
+      };
+    }
+
+    return { allowed: true, store: 'redis' };
+  } catch (err) {
+    console.warn(
+      'Dağıtık Redis hız sınırı erişim hatası, bellek yedeklemesine düşülüyor:',
+      err instanceof Error ? err.message : err
+    );
+    return { ...checkInMemoryIpBurst(ipHash), store: 'memory' };
   }
 }
 
-export function verifyFirebaseAuthUser(req: any): { uid: string; email?: string } | null {
+export interface VerifiedAuthUser {
+  uid: string;
+  email?: string;
+  emailVerified?: boolean;
+  token: string;
+  claims?: {
+    admin?: boolean;
+    role?: string;
+  };
+}
+
+export async function verifyFirebaseAuthUser(req: any): Promise<VerifiedAuthUser | null> {
   const authHeader = req.headers?.authorization || req.headers?.Authorization;
   if (!authHeader || typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
     return null;
@@ -50,278 +265,384 @@ export function verifyFirebaseAuthUser(req: any): { uid: string; email?: string 
   const token = authHeader.substring(7).trim();
   if (!token) return null;
 
-  const payload = decodeJwtPayload(token);
-  if (!payload || !payload.sub || typeof payload.sub !== 'string') {
+  try {
+    const adminAuth = getFirebaseAdminAuth();
+    const decoded = await adminAuth.verifyIdToken(token);
+    if (!decoded?.uid) return null;
+    return {
+      uid: decoded.uid,
+      email: decoded.email,
+      emailVerified: decoded.email_verified === true,
+      token,
+      claims: {
+        admin: decoded.admin === true,
+        role: typeof decoded.role === 'string' ? decoded.role : undefined,
+      },
+    };
+  } catch (err) {
+    console.warn(
+      'Firebase ID token doğrulaması başarısız:',
+      err instanceof Error ? err.message : err
+    );
     return null;
   }
-
-  // Token geçerlilik süresi (60 saniye esneklik payı ile)
-  const now = Math.floor(Date.now() / 1000);
-  if (payload.exp && payload.exp < now - 60) {
-    return null;
-  }
-
-  return { uid: payload.sub, email: payload.email };
 }
 
-export function loadRateLimits(): Record<string, number> {
+export async function isAuthorizedStaffUser(authUser: VerifiedAuthUser): Promise<boolean> {
+  if (
+    isVerifiedBootstrapAdminEmail(authUser.email, authUser.emailVerified) ||
+    authUser.claims?.admin === true ||
+    authUser.claims?.role === 'yonetici' ||
+    authUser.claims?.role === 'antrenor'
+  ) {
+    return true;
+  }
+  if (!FIREBASE_PROJECT_ID || !authUser.token) return false;
+
+  const base = getFirestoreBaseUrl();
   try {
-    if (fs.existsSync(RATE_LIMIT_FILE)) {
-      const content = fs.readFileSync(RATE_LIMIT_FILE, 'utf-8');
-      const parsed = JSON.parse(content);
-      inMemoryRateLimitCache = { ...inMemoryRateLimitCache, ...parsed };
-      return inMemoryRateLimitCache;
+    const [adminRes, roleRes] = await Promise.all([
+      fetch(`${base}/admins/${encodeURIComponent(authUser.uid)}`, {
+        headers: { Authorization: `Bearer ${authUser.token}` },
+      }),
+      fetch(`${base}/userRoles/${encodeURIComponent(authUser.uid)}`, {
+        headers: { Authorization: `Bearer ${authUser.token}` },
+      }),
+    ]);
+
+    if (adminRes.ok) return true;
+    if (roleRes.ok) {
+      const roleDoc = (await roleRes.json()) as {
+        fields?: { rol?: { stringValue?: string } };
+      };
+      const rol = roleDoc.fields?.rol?.stringValue;
+      if (rol === 'yonetici' || rol === 'antrenor') return true;
     }
   } catch {
-    // Okuma hatası durumunda hafıza önbelleği devrede kalır
+    return false;
   }
-  return inMemoryRateLimitCache;
+  return false;
 }
 
-export function saveRateLimits(data: Record<string, number>) {
-  try {
-    const todayStr = getTodayString();
-    const cleanData: Record<string, number> = {};
-    for (const [key, val] of Object.entries(data)) {
-      if (key.endsWith(`:${todayStr}`)) {
-        cleanData[key] = val;
+function getFirestoreBaseUrl(): string {
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_PROJECT_ID
+  )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents`;
+}
+
+function getUsageDocumentPath(uid: string, dateStr: string): string {
+  return `projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents/users/${uid}/aiUsage/${dateStr}`;
+}
+
+interface FirestoreUsageDoc {
+  updateTime?: string;
+  fields?: {
+    count?: { integerValue?: string; doubleValue?: number };
+    windowStart?: { timestampValue?: string };
+    windowCount?: { integerValue?: string; doubleValue?: number };
+  };
+}
+
+export interface UserAiUsageStatus {
+  dailyLimit: number;
+  usedToday: number;
+  remaining: number;
+  isLimitReached: boolean;
+  burstLimit: number;
+  burstUsed: number;
+  burstRemaining: number;
+  burstResetInSec: number;
+  today: string;
+}
+
+async function fetchUsageDocument(
+  uid: string,
+  dateStr: string,
+  idToken: string
+): Promise<FirestoreUsageDoc | null> {
+  if (!FIREBASE_PROJECT_ID || !idToken) {
+    throw new Error('Firestore yapılandırması veya kimlik doğrulama belirteci eksik.');
+  }
+
+  const url = `${getFirestoreBaseUrl()}/users/${encodeURIComponent(
+    uid
+  )}/aiUsage/${encodeURIComponent(dateStr)}`;
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+
+  if (response.status === 404) {
+    return null;
+  }
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Firestore kota okuma hatası (${response.status}): ${errText}`);
+  }
+
+  return (await response.json()) as FirestoreUsageDoc;
+}
+
+export async function getUserAiUsageStatus(
+  uid: string,
+  dateStr: string,
+  idToken: string
+): Promise<UserAiUsageStatus> {
+  const doc = await fetchUsageDocument(uid, dateStr, idToken);
+  if (!doc) {
+    return {
+      dailyLimit: DAILY_LIMIT,
+      usedToday: 0,
+      remaining: DAILY_LIMIT,
+      isLimitReached: false,
+      burstLimit: BURST_LIMIT,
+      burstUsed: 0,
+      burstRemaining: BURST_LIMIT,
+      burstResetInSec: 0,
+      today: dateStr,
+    };
+  }
+
+  const rawCount = doc.fields?.count?.integerValue ?? doc.fields?.count?.doubleValue ?? 0;
+  const usedToday = Math.max(0, Number(rawCount) || 0);
+  const remaining = Math.max(0, DAILY_LIMIT - usedToday);
+
+  const windowStartIso = doc.fields?.windowStart?.timestampValue;
+  const rawWindowCount =
+    doc.fields?.windowCount?.integerValue ?? doc.fields?.windowCount?.doubleValue ?? 0;
+  const parsedWindowCount = Math.max(0, Number(rawWindowCount) || 0);
+
+  let burstUsed = 0;
+  let burstResetInSec = 0;
+  if (windowStartIso) {
+    const windowStartMs = Date.parse(windowStartIso);
+    if (!Number.isNaN(windowStartMs)) {
+      const elapsedMs = Date.now() - windowStartMs;
+      if (elapsedMs < BURST_WINDOW_SECONDS * 1000) {
+        burstUsed = Math.min(BURST_LIMIT, parsedWindowCount);
+        burstResetInSec = Math.max(
+          1,
+          Math.ceil((windowStartMs + BURST_WINDOW_SECONDS * 1000 - Date.now()) / 1000)
+        );
       }
     }
-    inMemoryRateLimitCache = cleanData;
-    fs.writeFileSync(RATE_LIMIT_FILE, JSON.stringify(cleanData, null, 2), 'utf-8');
-  } catch {
-    // Sunucusuz ortamda dosya kilitli olsa bile hafıza önbelleği çalışmaya devam eder
   }
-}
 
-export function getUserDailyCount(uid: string, dateStr: string): number {
-  const disk = loadRateLimits();
-  const key = `${uid}:${dateStr}`;
-  return disk[key] ?? inMemoryRateLimitCache[key] ?? 0;
-}
-
-export function incrementUserDailyCount(uid: string, dateStr: string): number {
-  const currentData = loadRateLimits();
-  const key = `${uid}:${dateStr}`;
-  const current = currentData[key] ?? inMemoryRateLimitCache[key] ?? 0;
-  const next = current + 1;
-  currentData[key] = next;
-  saveRateLimits(currentData);
-  return next;
-}
-
-export function getFallbackPlan(
-  goal: string,
-  focusArea: string,
-  level: string,
-  durationMin: number,
-  targetDays: number
-) {
-  const fallbackPlans: Record<string, any> = {
-    baslangic: {
-      title: `Akın Başlangıç: ${focusArea} Temel Adaptasyon`,
-      category: 'Kuvvet',
-      durationMin: Number(durationMin) || 45,
-      targetDays: Number(targetDays) || 3,
-      level: level,
-      description:
-        'Makinelerin sağladığı sabit rotalar sayesinde sakatlık riskini sıfıra indirerek temel kas hafızasını ve kuvvetini geliştiren adaptasyon rotası.',
-      warmupTip:
-        'Su Dirençli Kürek Ergometresinde 5 dakika düşük dirençte hafif tempo ısınma.',
-      cooldownTip: 'Gövde ve bacak kasları için 5 dakika statik esneme hareketleri.',
-      equipments: [
-        'Biyomekanik Chest Press Makinesi',
-        'Dual Adjustable Pulley (Kablo İstasyonu)',
-        'Su Dirençli Kürek Ergometresi',
-      ],
-      exercises: [
-        {
-          name: 'Biyomekanik Chest Press Makinesi',
-          targetMuscle: 'Göğüs ve Ön Omuz',
-          sets: '3 Set × 12 Tekrar (60 sn dinlenme)',
-          howTo:
-            'Sırtınızı sehpaya tam yaslayın, tutamakları göğüs hizasına ayarlayıp nefes vererek kontrollü itin.',
-          safetyTip:
-            'Dirseklerinizi son noktada kilitlemeyin, omuz eklemine binen yükü azaltın.',
-        },
-        {
-          name: 'Kablo İstasyonu (Lat Pulldown / Çekiş)',
-          targetMuscle: 'Sırt (Latissimus Dorsi) ve Biseps',
-          sets: '3 Set × 12 Tekrar',
-          howTo:
-            'Barları omuz genişliğinde kavrayın, göğsünüzü hafifçe açarak barları göğüs üstüne çekin.',
-          safetyTip:
-            'Gövdenizi arkaya aşırı savurmayın; çekişi kollarınızdan önce sırt kaslarınızla başlatın.',
-        },
-        {
-          name: 'Eğimli Koşu Bandı Hafif Tempo Yürüyüş',
-          targetMuscle: 'Bacak ve Kardiyovasküler Sistem',
-          sets: '12 Dakika Sürekli Tempo',
-          howTo:
-            'Dik bir duruşla doğal adımlar atarak bandın merkezinde yürüyüş temposunu koruyun.',
-          safetyTip:
-            'Yan tutamaklara sürekli asılmayın, gövdenin kendi dengesini kurmasına izin verin.',
-        },
-      ],
-      steps: [
-        'Adım 1: Kürek aletinde 5 dakika 18-20 s/m tempoyla tüm vücudu ısıtın.',
-        'Adım 2: Chest Press makinesinde hafif ağırlıkla 3 set 12 tekrar göğüs itişi yapın.',
-        'Adım 3: Kablo istasyonunda sırt çekişi uygulayarak postür dengesini sağlayın.',
-        'Adım 4: Eğimli koşu bandında 10-12 dakika soğuma yürüyüşü ile nabzı normale döndürün.',
-      ],
-    },
-    'kilo-verme': {
-      title: `Metabolik Ateşleme: ${focusArea} HIIT & Direnç`,
-      category: 'Kardiyo',
-      durationMin: Number(durationMin) || 45,
-      targetDays: Number(targetDays) || 4,
-      level: level,
-      description:
-        'Kardiyo ekipmanları ve çoklu eklem direnç aletlerini birleştirerek antrenman sonrası kalori yakımını (EPOC) maksimize eden dinamik rota.',
-      warmupTip: 'Eğimli Performans Koşu Bandında 6 dakika tempolu yürüyüş.',
-      cooldownTip: 'Derin nefes eşliğinde kalça ve bacak kaslarına yönelik esneme.',
-      equipments: [
-        'Eğimli Performans Koşu Bandı',
-        'Su Dirençli Kürek Ergometresi',
-        'Dual Adjustable Pulley (Kablo İstasyonu)',
-      ],
-      exercises: [
-        {
-          name: 'Su Dirençli Kürek İnterval',
-          targetMuscle: 'Tüm Vücut & Kardiyo',
-          sets: '4 × 300m (45 sn aktif dinlenme)',
-          howTo:
-            'Bacaklardan güç alarak güçlü çekiş yapın, geri dönüşü sakin ve ritmik tamamlayın.',
-          safetyTip: 'Belden bükülmeyin, gövde açınızı 11 ve 1 yönünde tutun.',
-        },
-        {
-          name: 'Kablo İstasyonu Çift Kol Fonksiyonel İtiş/Çekiş',
-          targetMuscle: 'Göğüs, Omuz ve Core',
-          sets: '3 Set × 15 Tekrar (Yüksek Tempo)',
-          howTo:
-            'Dizler hafif bükülü, karın sıkı; kollarınızı çapraz açıda seri ve kontrollü hareket ettirin.',
-          safetyTip:
-            'Hareket sırasında omurganızı sabit tutun, ani rotasyonlardan kaçının.',
-        },
-        {
-          name: 'Eğimli Koşu Bandı Tepe Tırmanışı',
-          targetMuscle: 'Arka Bacak, Kalça ve Akciğer Kapasitesi',
-          sets: '15 Dakika (Eğim %6-10)',
-          howTo:
-            'Hafif öne eğimle uzun ve güçlü adımlar atarak sabit ritim yakalayın.',
-          safetyTip: 'Topuktan buruna yuvarlanarak adımlayın.',
-        },
-      ],
-      steps: [
-        'Adım 1: Koşu bandında 6 dakika kademeli hızlanma ile terlemeyi başlatın.',
-        'Adım 2: Kürek ergometresinde 4 set interval çekişi ile kalp atış hızını yükseltin.',
-        'Adım 3: Kablo istasyonunda 3 set fonksiyonel dirençle kas tonusunu koruyun.',
-        'Adım 4: Eğimli bantta 10 dakika tempolu yürüyüş ve ardından mat esnemesi yapın.',
-      ],
-    },
-    'kas-gelistirme': {
-      title: `Hipertrofi ve Kuvvet: ${focusArea} Yoğun İstasyon`,
-      category: 'Kuvvet',
-      durationMin: Number(durationMin) || 50,
-      targetDays: Number(targetDays) || 4,
-      level: level,
-      description:
-        'Makinelerin hedef kas üzerindeki sabit gerilim avantajını kullanarak maksimum kas lifi aktivasyonu ve hipertrofi sağlayan kuvvet programı.',
-      warmupTip:
-        'Hafif kilo ve dinamik omuz/kalça rotasyonları ile 5 dakika eklem hazırlığı.',
-      cooldownTip:
-        'Hedef kas gruplarını 30 saniyelik statik gerişlerle esnetin.',
-      equipments: [
-        'Biyomekanik Chest Press Makinesi',
-        'Dual Adjustable Pulley (Kablo İstasyonu)',
-        'Su Dirençli Kürek Ergometresi',
-      ],
-      exercises: [
-        {
-          name: 'Biyomekanik Chest Press (Ağır Direnç)',
-          targetMuscle: 'Pectoralis Major (Göğüs) ve Triceps',
-          sets: '4 Set × 8-10 Tekrar (90 sn dinlenme)',
-          howTo:
-            'Kürek kemiklerini arkada kilitleyin, ağırlığı 3 saniyede kontrollü indirip 1 saniyede patlayıcı şekilde itin.',
-          safetyTip:
-            'Omuzlarınızı yukarı kaldırmayın; göğüs kafesini daima açık tutun.',
-        },
-        {
-          name: 'Kablo Crossover / Göğüs & Kol İzolasyonu',
-          targetMuscle: 'İç Göğüs ve Ön Omuz',
-          sets: '3 Set × 12-15 Tekrar (Tepe Noktada 1 sn Sıkıştırma)',
-          howTo:
-            'Kollarda sabit hafif bir dirsek açısı koruyarak kordonları göğsün önünde birleştirin.',
-          safetyTip: 'Ağırlığı kollarınızla değil, göğüs kaslarınızı sıkarak çekin.',
-        },
-        {
-          name: 'Kablo İstasyonu Halat Triceps Pushdown',
-          targetMuscle: 'Arka Kol (Triceps Lateral & Medial Baş)',
-          sets: '3 Set × 12 Tekrar',
-          howTo:
-            'Dirsekleri gövdeye sabitleyin, alt noktada halatı dışa doğru açarak tam gerilim sağlayın.',
-          safetyTip:
-            'Omuzlarınızdan ivme almayın, sadece ön kolların hareket etmesine izin verin.',
-        },
-      ],
-      steps: [
-        'Adım 1: Kürek ergometresinde 4 dakika hafif tempo ile dolaşımı hızlandırın.',
-        'Adım 2: Chest Press makinesinde 1 hafif ısınma, ardından 4 ana kuvvet seti yapın.',
-        'Adım 3: Kablo istasyonunda izolasyon hareketleriyle kası tüketin.',
-        'Adım 4: Mat üzerinde göğüs ve kol esnemeleri yaparak seansı tamamlayın.',
-      ],
-    },
-    'form-koruma': {
-      title: `Fonksiyonel Zindelik: ${focusArea} Postür & Mobilite`,
-      category: 'Esneklik',
-      durationMin: Number(durationMin) || 40,
-      targetDays: Number(targetDays) || 3,
-      level: level,
-      description:
-        'Hareketsiz yaşamın ve masa başı çalışmanın getirdiği postür bozukluklarını gideren, eklem açıklığını artıran fonksiyonel rota.',
-      warmupTip:
-        'Kürek ergometresinde hafif tempoda omurga ve kalça mobilizasyonu.',
-      cooldownTip: 'Boyun, sırt ve kalça çevresi için derin nefesli yoga esnemeleri.',
-      equipments: [
-        'Dual Adjustable Pulley (Kablo İstasyonu)',
-        'Su Dirençli Kürek Ergometresi',
-        'Eğimli Performans Koşu Bandı',
-      ],
-      exercises: [
-        {
-          name: 'Kablo İstasyonu Face Pull (Duruş Düzeltici)',
-          targetMuscle: 'Arka Omuz, Trapez ve Rotator Manşet',
-          sets: '3 Set × 15 Tekrar',
-          howTo:
-            'Halatı burun/alın seviyesine doğru çekerek dirsekleri geride ve yukarıda konumlandırın.',
-          safetyTip: 'Başınızı öne uzatmayın, boynu omurga çizgisinde tutun.',
-        },
-        {
-          name: 'Su Dirençli Kürek Postüral Çekiş',
-          targetMuscle: 'Omurga Destek Kasları ve Core',
-          sets: '10 Dakika Sabit ve Düzgün Ritim',
-          howTo:
-            'Gövdeyi dik tutarak her çekişin sonunda omuz bıçaklarını arkada birleştirin.',
-          safetyTip:
-            'Belinizi kamburlaştırmayın, bacak itişi ve gövde açısını senkronize edin.',
-        },
-        {
-          name: 'Eğimli Koşu Bandı Geriye Doğru Yürüyüş (Diz Sağlığı)',
-          targetMuscle: 'Vastus Medialis (İç Bacak) ve Diz Kapsülü',
-          sets: '5 Dakika Düşük Hız (1.5-2 km/s)',
-          howTo:
-            'Tutamaklardan hafifçe destek alarak geriye doğru kontrollü adımlar atın.',
-          safetyTip: 'Hızı kesinlikle düşük tutun; dikkat dağılmasına izin vermeyin.',
-        },
-      ],
-      steps: [
-        'Adım 1: Kürekte 5 dakika hafif tempoda tüm eklemleri hareketlendirin.',
-        'Adım 2: Face pull ile masa başı duruş bozukluğunu açın.',
-        'Adım 3: Eğimli bantta geriye yürüyüşle diz eklem stabilitesini artırın.',
-        'Adım 4: Mat üzerinde omurga rotasyonları ile seansı huzurla noktalayın.',
-      ],
-    },
+  return {
+    dailyLimit: DAILY_LIMIT,
+    usedToday,
+    remaining,
+    isLimitReached: usedToday >= DAILY_LIMIT,
+    burstLimit: BURST_LIMIT,
+    burstUsed,
+    burstRemaining: Math.max(0, BURST_LIMIT - burstUsed),
+    burstResetInSec,
+    today: dateStr,
   };
+}
 
-  return fallbackPlans[goal] || fallbackPlans.baslangic;
+export type QuotaReservationResult =
+  | {
+      ok: true;
+      usedToday: number;
+      remaining: number;
+      burstUsed: number;
+      burstRemaining: number;
+    }
+  | {
+      ok: false;
+      reason: 'DAILY_LIMIT_EXCEEDED' | 'BURST_LIMIT_EXCEEDED' | 'CONTENTION_LIMIT';
+      status: 429;
+      usedToday: number;
+      remaining: number;
+      retryAfterSec?: number;
+    };
+
+/**
+ * Eşzamanlı serverless isteklerde yarış koşulunu (race condition) önlemek için
+ * Firestore iyimser kilitleme (currentDocument.exists / updateTime) ile
+ * Gemini çağrısından ÖNCE kotayı ve kısa süreli hız sınırını atomik olarak rezerve eder.
+ */
+export async function reserveUserAiQuotaAtomic(
+  uid: string,
+  dateStr: string,
+  idToken: string
+): Promise<QuotaReservationResult> {
+  const commitUrl = `${getFirestoreBaseUrl()}:commit`;
+  const docName = getUsageDocumentPath(uid, dateStr);
+  const MAX_RETRIES = 5;
+
+  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    const existingDoc = await fetchUsageDocument(uid, dateStr, idToken);
+
+    if (!existingDoc) {
+      const createRes = await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: docName,
+                fields: {
+                  userId: { stringValue: uid },
+                  date: { stringValue: dateStr },
+                  count: { integerValue: '1' },
+                  windowCount: { integerValue: '1' },
+                },
+              },
+              updateTransforms: [
+                { fieldPath: 'windowStart', setToServerValue: 'REQUEST_TIME' },
+                { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+              ],
+              currentDocument: { exists: false },
+            },
+          ],
+        }),
+      });
+
+      if (createRes.ok) {
+        return {
+          ok: true,
+          usedToday: 1,
+          remaining: DAILY_LIMIT - 1,
+          burstUsed: 1,
+          burstRemaining: BURST_LIMIT - 1,
+        };
+      }
+
+      if (createRes.status === 409 || createRes.status === 400) {
+        await new Promise((r) => setTimeout(r, 20 + attempt * 15));
+        continue;
+      }
+
+      const errText = await createRes.text();
+      throw new Error(`Firestore atomik kota oluşturma hatası (${createRes.status}): ${errText}`);
+    }
+
+    const rawCount =
+      existingDoc.fields?.count?.integerValue ?? existingDoc.fields?.count?.doubleValue ?? 0;
+    const currentCount = Math.max(0, Number(rawCount) || 0);
+
+    if (currentCount >= DAILY_LIMIT) {
+      return {
+        ok: false,
+        reason: 'DAILY_LIMIT_EXCEEDED',
+        status: 429,
+        usedToday: currentCount,
+        remaining: 0,
+      };
+    }
+
+    const windowStartIso = existingDoc.fields?.windowStart?.timestampValue;
+    const rawWindowCount =
+      existingDoc.fields?.windowCount?.integerValue ??
+      existingDoc.fields?.windowCount?.doubleValue ??
+      0;
+    const currentWindowCount = Math.max(0, Number(rawWindowCount) || 0);
+    const windowStartMs = windowStartIso ? Date.parse(windowStartIso) : NaN;
+    const now = Date.now();
+
+    const isWindowActive =
+      !Number.isNaN(windowStartMs) && now - windowStartMs < (BURST_WINDOW_SECONDS + 2) * 1000;
+
+    if (isWindowActive && currentWindowCount >= BURST_LIMIT) {
+      const retryAfterSec = Math.max(
+        1,
+        Math.ceil((windowStartMs + (BURST_WINDOW_SECONDS + 2) * 1000 - now) / 1000)
+      );
+      return {
+        ok: false,
+        reason: 'BURST_LIMIT_EXCEEDED',
+        status: 429,
+        usedToday: currentCount,
+        remaining: Math.max(0, DAILY_LIMIT - currentCount),
+        retryAfterSec,
+      };
+    }
+
+    if (!existingDoc.updateTime) {
+      throw new Error('Firestore belge sürüm bilgisi (updateTime) alınamadı.');
+    }
+
+    const nextCount = currentCount + 1;
+    const shouldResetWindow = !isWindowActive || !windowStartIso;
+    const nextWindowCount = shouldResetWindow ? 1 : currentWindowCount + 1;
+
+    const writePayload = shouldResetWindow
+      ? {
+          update: {
+            name: docName,
+            fields: {
+              userId: { stringValue: uid },
+              date: { stringValue: dateStr },
+              count: { integerValue: String(nextCount) },
+              windowCount: { integerValue: '1' },
+            },
+          },
+          updateTransforms: [
+            { fieldPath: 'windowStart', setToServerValue: 'REQUEST_TIME' },
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+          currentDocument: { updateTime: existingDoc.updateTime },
+        }
+      : {
+          update: {
+            name: docName,
+            fields: {
+              userId: { stringValue: uid },
+              date: { stringValue: dateStr },
+              count: { integerValue: String(nextCount) },
+              windowStart: { timestampValue: windowStartIso },
+              windowCount: { integerValue: String(nextWindowCount) },
+            },
+          },
+          updateTransforms: [
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+          currentDocument: { updateTime: existingDoc.updateTime },
+        };
+
+    const commitRes = await fetch(commitUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ writes: [writePayload] }),
+    });
+
+    if (commitRes.ok) {
+      return {
+        ok: true,
+        usedToday: nextCount,
+        remaining: Math.max(0, DAILY_LIMIT - nextCount),
+        burstUsed: nextWindowCount,
+        burstRemaining: Math.max(0, BURST_LIMIT - nextWindowCount),
+      };
+    }
+
+    if (commitRes.status === 409 || commitRes.status === 400) {
+      await new Promise((r) => setTimeout(r, 20 + attempt * 20));
+      continue;
+    }
+
+    const errText = await commitRes.text();
+    throw new Error(`Firestore atomik kota güncelleme hatası (${commitRes.status}): ${errText}`);
+  }
+
+  return {
+    ok: false,
+    reason: 'CONTENTION_LIMIT',
+    status: 429,
+    usedToday: 0,
+    remaining: DAILY_LIMIT,
+    retryAfterSec: 2,
+  };
 }
